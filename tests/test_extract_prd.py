@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 from docx import Document
-from PIL import Image
+from PIL import Image, PngImagePlugin
 from pypdf import PdfWriter
 from reportlab.lib.pagesizes import A4
 from reportlab.pdfgen import canvas
@@ -49,6 +49,7 @@ class ExtractPrdTests(unittest.TestCase):
 
         self.assertEqual(manifest["format"], "markdown")
         self.assertEqual(manifest["sha256"], before)
+        self.assertEqual(manifest["needs_visual_assets"], [])
         self.assertEqual(source.read_text(encoding="utf-8"), "# 产品\n\n## 背景\n第一行\n第二行\n")
         mapping = json.loads((self.root / "out/source-map.json").read_text())
         body = next(item for item in mapping if "第一行" in item["text"])
@@ -82,6 +83,7 @@ class ExtractPrdTests(unittest.TestCase):
         manifest = module.extract_document(source, self.root / "out")
 
         self.assertEqual(manifest["format"], "docx")
+        self.assertEqual(manifest["needs_visual_assets"], [])
         mapping = json.loads((self.root / "out/source-map.json").read_text())
         paragraph = next(item for item in mapping if item["text"] == "客服提交申请。")
         self.assertEqual(paragraph["location"]["heading_path"], ["退款", "规则"])
@@ -110,6 +112,47 @@ class ExtractPrdTests(unittest.TestCase):
         self.assertEqual(merged[0]["location"]["row_span"], 2)
         self.assertEqual(merged[0]["location"]["column_span"], 2)
 
+    def test_docx_images_create_visual_blocks_and_deduplicated_asset(self):
+        module = load_extractor()
+        image_path = self.root / "refund-rule.png"
+        image = Image.new("RGB", (32, 24), (180, 20, 40))
+        metadata = PngImagePlugin.PngInfo()
+        metadata.add_text("rule", "REFUND_LIMIT_731")
+        image.save(image_path, pnginfo=metadata)
+        self.assertIn(b"REFUND_LIMIT_731", image_path.read_bytes())
+
+        source = self.root / "images.docx"
+        doc = Document()
+        first = doc.add_paragraph("退款金额规则见图。")
+        first.add_run().add_picture(str(image_path))
+        second = doc.add_paragraph("同一规则再次引用。")
+        second.add_run().add_picture(str(image_path))
+        table = doc.add_table(rows=1, cols=1)
+        table.cell(0, 0).paragraphs[0].add_run().add_picture(str(image_path))
+        doc.save(source)
+
+        manifest = module.extract_document(source, self.root / "out")
+
+        visual_path = "media/asset-001.png"
+        self.assertEqual(manifest.get("needs_visual_assets"), [visual_path])
+        extracted_asset = self.root / "out" / visual_path
+        self.assertEqual(extracted_asset.read_bytes(), image_path.read_bytes())
+        mapping = json.loads((self.root / "out/source-map.json").read_text())
+        visual_blocks = [item for item in mapping if item["type"] == "visual"]
+        self.assertEqual(len(visual_blocks), 3)
+        self.assertEqual(
+            [item["location"].get("paragraph") for item in visual_blocks[:2]],
+            [1, 2],
+        )
+        self.assertEqual(visual_blocks[2]["location"]["table"], 1)
+        self.assertEqual(visual_blocks[2]["location"]["row"], 1)
+        self.assertEqual(visual_blocks[2]["location"]["column"], 1)
+        self.assertTrue(
+            all(item["location"]["heading_path"] == [] for item in visual_blocks)
+        )
+        content = (self.root / "out/content.md").read_text()
+        self.assertEqual(content.count(visual_path), 3)
+
     def test_text_pdf_uses_page_numbers_without_visual_fallback(self):
         module = load_extractor()
         source = self.root / "text.pdf"
@@ -122,9 +165,63 @@ class ExtractPrdTests(unittest.TestCase):
 
         self.assertEqual(manifest["page_count"], 1)
         self.assertEqual(manifest["needs_visual_pages"], [])
+        self.assertEqual(manifest["needs_visual_assets"], [])
         mapping = json.loads((self.root / "out/source-map.json").read_text())
         self.assertEqual(mapping[0]["location"]["page"], 1)
         self.assertIn("Export requirements", mapping[0]["text"])
+
+    def test_text_pdf_with_nested_image_form_requires_visual_page(self):
+        module = load_extractor()
+        image_path = self.root / "embedded.png"
+        Image.new("RGB", (24, 24), (20, 120, 220)).save(image_path)
+        source = self.root / "mixed.pdf"
+        pdf = canvas.Canvas(str(source), pagesize=A4)
+        pdf.beginForm("EvidenceForm", 0, 0, 60, 60)
+        pdf.drawImage(str(image_path), 0, 0, width=40, height=40)
+        pdf.endForm()
+        pdf.doForm("EvidenceForm")
+        pdf.drawString(
+            72,
+            800,
+            "This searchable paragraph contains more than forty visible characters for direct review.",
+        )
+        pdf.showPage()
+        pdf.save()
+
+        out = self.root / "out"
+
+        def render_pages(source_path, render_dir, pages):
+            page_dir = render_dir / "pages"
+            page_dir.mkdir(parents=True, exist_ok=True)
+            (page_dir / "page-001.png").write_bytes(b"mixed-render")
+
+        with mock.patch.object(module, "_render_pdf_pages", side_effect=render_pages):
+            manifest = module.extract_document(source, out)
+
+        visual_path = "pages/page-001.png"
+        self.assertEqual(manifest["needs_visual_pages"], [1])
+        self.assertTrue((out / visual_path).is_file())
+        self.assertIn(visual_path, (out / "content.md").read_text())
+        mapping = json.loads((out / "source-map.json").read_text())
+        self.assertEqual(mapping[0]["location"]["visual_path"], visual_path)
+
+    def test_pdf_image_scan_handles_cyclic_form_resources(self):
+        module = load_extractor()
+        first_form = {"/Subtype": "/Form"}
+        second_form = {"/Subtype": "/Form"}
+        image = {"/Subtype": "/Image"}
+        first_resources = {"/XObject": {"/Next": second_form}}
+        second_resources = {
+            "/XObject": {
+                "/Cycle": first_form,
+                "/Evidence": image,
+            }
+        }
+        first_form["/Resources"] = first_resources
+        second_form["/Resources"] = second_resources
+        page_resources = {"/XObject": {"/Root": first_form}}
+
+        self.assertTrue(module._pdf_resources_have_image(page_resources, set()))
 
     def test_scan_pdf_renders_low_text_page_for_visual_reading(self):
         module = load_extractor()
@@ -329,6 +426,27 @@ class ExtractPrdTests(unittest.TestCase):
             module.extract_document(source, out_with_linked_page)
         self.assertEqual(external_file.read_bytes(), b"do-not-overwrite")
 
+        external_media = self.root / "external-media"
+        external_media.mkdir()
+        out_with_linked_media = self.root / "out-linked-media"
+        out_with_linked_media.mkdir()
+        (out_with_linked_media / "media").symlink_to(
+            external_media, target_is_directory=True
+        )
+        with self.assertRaisesRegex(module.ExtractionError, "符号链接"):
+            module.extract_document(source, out_with_linked_media)
+        self.assertEqual(list(external_media.iterdir()), [])
+
+        external_asset = self.root / "external-asset.png"
+        external_asset.write_bytes(b"do-not-overwrite-asset")
+        out_with_linked_asset = self.root / "out-linked-asset"
+        media = out_with_linked_asset / "media"
+        media.mkdir(parents=True)
+        (media / "asset-001.png").symlink_to(external_asset)
+        with self.assertRaisesRegex(module.ExtractionError, "符号链接"):
+            module.extract_document(source, out_with_linked_asset)
+        self.assertEqual(external_asset.read_bytes(), b"do-not-overwrite-asset")
+
     def test_reused_output_removes_only_owned_regular_page_files(self):
         module = load_extractor()
         source = self.root / "sample.md"
@@ -341,12 +459,24 @@ class ExtractPrdTests(unittest.TestCase):
         (pages / "notes.png").write_bytes(b"keep")
         (pages / "page-other.png").write_bytes(b"keep")
 
-        module.extract_document(source, out)
+        media = out / "media"
+        media.mkdir()
+        (media / "asset-001.png").write_bytes(b"old")
+        (media / "asset-999.jpg").write_bytes(b"old")
+        (media / "notes.png").write_bytes(b"keep")
+        (media / "asset-other.png").write_bytes(b"keep")
+
+        manifest = module.extract_document(source, out)
 
         self.assertFalse((pages / "page-001.png").exists())
         self.assertFalse((pages / "page-999.png").exists())
         self.assertEqual((pages / "notes.png").read_bytes(), b"keep")
         self.assertEqual((pages / "page-other.png").read_bytes(), b"keep")
+        self.assertFalse((media / "asset-001.png").exists())
+        self.assertFalse((media / "asset-999.jpg").exists())
+        self.assertEqual((media / "notes.png").read_bytes(), b"keep")
+        self.assertEqual((media / "asset-other.png").read_bytes(), b"keep")
+        self.assertEqual(manifest.get("needs_visual_assets"), [])
 
     def test_failed_reextract_preserves_complete_previous_output(self):
         module = load_extractor()
@@ -391,6 +521,49 @@ class ExtractPrdTests(unittest.TestCase):
         }
         self.assertEqual(after, before)
         self.assertNotEqual(write_directories, [out])
+
+    def test_failed_docx_asset_publish_preserves_previous_media(self):
+        module = load_extractor()
+        image_path = self.root / "new-evidence.png"
+        Image.new("RGB", (20, 20), (70, 160, 30)).save(image_path)
+        source = self.root / "image.docx"
+        doc = Document()
+        doc.add_paragraph("图中包含新规则。").add_run().add_picture(str(image_path))
+        doc.save(source)
+
+        out = self.root / "out"
+        media = out / "media"
+        media.mkdir(parents=True)
+        (out / "content.md").write_bytes(b"old-content")
+        (out / "source-map.json").write_bytes(b'{"old": "map"}')
+        (out / "manifest.json").write_bytes(b'{"old": "manifest"}')
+        (media / "asset-999.png").write_bytes(b"old-managed-asset")
+        (media / "notes.png").write_bytes(b"unrelated-media")
+        (out / "unrelated.bin").write_bytes(b"unrelated-root")
+        before = {
+            path.relative_to(out): path.read_bytes()
+            for path in out.rglob("*")
+            if path.is_file()
+        }
+        generated_asset_seen = []
+
+        def fail_after_asset(staging, content, source_map, manifest):
+            generated_asset_seen.append(
+                (staging / "media/asset-001.png").is_file()
+            )
+            raise module.ExtractionError("模拟 asset 后续写入失败")
+
+        with mock.patch.object(module, "_write_outputs", side_effect=fail_after_asset):
+            with self.assertRaisesRegex(module.ExtractionError, "模拟 asset"):
+                module.extract_document(source, out)
+
+        after = {
+            path.relative_to(out): path.read_bytes()
+            for path in out.rglob("*")
+            if path.is_file()
+        }
+        self.assertEqual(after, before)
+        self.assertEqual(generated_asset_seen, [True])
 
     def test_failed_directory_switch_restores_previous_output(self):
         module = load_extractor()

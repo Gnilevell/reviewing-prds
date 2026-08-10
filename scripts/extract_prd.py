@@ -27,6 +27,7 @@ _SETEXT_HEADING = re.compile(r"^[ \t]*(=+|-+)[ \t]*$")
 _FENCE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
 _MANAGED_OUTPUT_NAMES = ("content.md", "source-map.json", "manifest.json")
 _MANAGED_PAGE = re.compile(r"^page-\d{3,}\.png$")
+_MANAGED_ASSET = re.compile(r"^asset-\d{3,}\.[A-Za-z0-9]+$")
 
 
 def _sha256(path: Path) -> str:
@@ -95,6 +96,22 @@ def _validate_output_paths(out_dir: Path) -> None:
             raise ExtractionError(f"无法检查视觉页输出目录：{exc}") from exc
         for path in managed_pages:
             _validate_managed_file(path)
+    media_dir = out_dir / "media"
+    if media_dir.is_symlink():
+        raise ExtractionError(f"拒绝使用符号链接作为视觉资产目录：{media_dir}")
+    if media_dir.exists() and not media_dir.is_dir():
+        raise ExtractionError(f"视觉资产输出路径必须是目录：{media_dir}")
+    if media_dir.is_dir():
+        try:
+            managed_assets = [
+                path
+                for path in media_dir.iterdir()
+                if _MANAGED_ASSET.fullmatch(path.name)
+            ]
+        except OSError as exc:
+            raise ExtractionError(f"无法检查视觉资产输出目录：{exc}") from exc
+        for path in managed_assets:
+            _validate_managed_file(path)
 
 
 def _prepare_output_directory(out_dir: Path) -> None:
@@ -105,18 +122,22 @@ def _prepare_output_directory(out_dir: Path) -> None:
         raise ExtractionError(f"无法创建输出目录：{exc}") from exc
     _validate_output_paths(out_dir)
 
-    pages_dir = out_dir / "pages"
-    if not pages_dir.is_dir():
-        return
     try:
-        managed_pages = [
-            path for path in pages_dir.iterdir() if _MANAGED_PAGE.fullmatch(path.name)
-        ]
-        for path in managed_pages:
-            _validate_managed_file(path)
-            path.unlink()
+        for directory_name, pattern in (
+            ("pages", _MANAGED_PAGE),
+            ("media", _MANAGED_ASSET),
+        ):
+            directory = out_dir / directory_name
+            if not directory.is_dir():
+                continue
+            managed_files = [
+                path for path in directory.iterdir() if pattern.fullmatch(path.name)
+            ]
+            for path in managed_files:
+                _validate_managed_file(path)
+                path.unlink()
     except OSError as exc:
-        raise ExtractionError(f"无法清理旧视觉页：{exc}") from exc
+        raise ExtractionError(f"无法清理旧视觉证据：{exc}") from exc
 
 
 def _cleanup_private_directory(path: Path) -> None:
@@ -127,7 +148,11 @@ def _cleanup_private_directory(path: Path) -> None:
         pass
 
 
-def _validate_complete_output(out_dir: Path, visual_pages: Sequence[int]) -> None:
+def _validate_complete_output(
+    out_dir: Path,
+    visual_pages: Sequence[int],
+    visual_assets: Sequence[str],
+) -> None:
     _validate_output_paths(out_dir)
     for name in _MANAGED_OUTPUT_NAMES:
         path = out_dir / name
@@ -144,6 +169,11 @@ def _validate_complete_output(out_dir: Path, visual_pages: Sequence[int]) -> Non
         _validate_managed_file(page_path)
         if not page_path.is_file():
             raise ExtractionError(f"staging 缺少视觉页：{page_path}")
+    for relative_path in visual_assets:
+        asset_path = out_dir / relative_path
+        _validate_managed_file(asset_path)
+        if not asset_path.is_file():
+            raise ExtractionError(f"staging 缺少视觉资产：{asset_path}")
 
 
 def _unused_sibling_path(parent: Path, prefix: str) -> Path:
@@ -189,6 +219,7 @@ def _publish_outputs_transactionally(
     content: str,
     source_map: list[dict[str, Any]],
     manifest: dict[str, Any],
+    visual_asset_payloads: Sequence[tuple[str, bytes]],
 ) -> None:
     _validate_output_paths(out_dir)
     try:
@@ -209,8 +240,13 @@ def _publish_outputs_transactionally(
         visual_pages = manifest["needs_visual_pages"]
         if manifest["format"] == "pdf":
             _render_pdf_pages(source, staging, visual_pages)
+        _write_visual_assets(staging, visual_asset_payloads)
         _write_outputs(staging, content, source_map, manifest)
-        _validate_complete_output(staging, visual_pages)
+        _validate_complete_output(
+            staging,
+            visual_pages,
+            manifest["needs_visual_assets"],
+        )
         _validate_output_paths(out_dir)
         _replace_output_transactionally(staging, out_dir)
     except ExtractionError:
@@ -219,6 +255,28 @@ def _publish_outputs_transactionally(
     except (OSError, shutil.Error) as exc:
         _cleanup_private_directory(staging)
         raise ExtractionError(f"事务性生成输出失败：{exc}") from exc
+
+
+def _write_visual_assets(
+    out_dir: Path,
+    visual_asset_payloads: Sequence[tuple[str, bytes]],
+) -> None:
+    if not visual_asset_payloads:
+        return
+    media_dir = out_dir / "media"
+    try:
+        media_dir.mkdir(parents=True, exist_ok=True)
+        _validate_output_paths(out_dir)
+        for relative_path, payload in visual_asset_payloads:
+            asset_path = out_dir / relative_path
+            if asset_path.parent != media_dir or not _MANAGED_ASSET.fullmatch(
+                asset_path.name
+            ):
+                raise ExtractionError(f"视觉资产路径不安全：{relative_path}")
+            _validate_managed_file(asset_path)
+            asset_path.write_bytes(payload)
+    except OSError as exc:
+        raise ExtractionError(f"无法写入视觉资产：{exc}") from exc
 
 
 def _write_outputs(
@@ -275,7 +333,14 @@ def _update_heading_path(path: list[str], level: int, title: str) -> None:
     path.append(title)
 
 
-def _extract_markdown(path: Path) -> tuple[str, list[dict[str, Any]], dict[str, Any]]:
+def _extract_markdown(
+    path: Path,
+) -> tuple[
+    str,
+    list[dict[str, Any]],
+    dict[str, Any],
+    list[tuple[str, bytes]],
+]:
     try:
         text = path.read_text(encoding="utf-8-sig")
     except UnicodeDecodeError as exc:
@@ -365,7 +430,7 @@ def _extract_markdown(path: Path) -> tuple[str, list[dict[str, Any]], dict[str, 
         mapped.append(item)
         content_blocks.append((item, body))
 
-    return _render_content(content_blocks), mapped, {}
+    return _render_content(content_blocks), mapped, {}, []
 
 
 def _docx_heading_level(paragraph: Any) -> int | None:
@@ -388,10 +453,18 @@ def _set_docx_heading(
     return [text for _, text in headings]
 
 
-def _extract_docx(path: Path) -> tuple[str, list[dict[str, Any]], dict[str, Any]]:
+def _extract_docx(
+    path: Path,
+) -> tuple[
+    str,
+    list[dict[str, Any]],
+    dict[str, Any],
+    list[tuple[str, bytes]],
+]:
     try:
         from docx import Document
         from docx.document import Document as DocumentType
+        from docx.oxml.ns import qn
         from docx.table import Table
         from docx.text.paragraph import Paragraph
         from docx.oxml.table import CT_Tbl
@@ -409,35 +482,96 @@ def _extract_docx(path: Path) -> tuple[str, list[dict[str, Any]], dict[str, Any]
     headings: list[tuple[int, str]] = []
     paragraph_number = 0
     table_number = 0
+    asset_paths_by_part: dict[str, str] = {}
+    visual_asset_payloads: list[tuple[str, bytes]] = []
+
+    def add_visual_blocks(element: Any, location: dict[str, Any]) -> None:
+        relationship_attributes = (
+            (qn("a:blip"), qn("r:embed")),
+            (
+                "{urn:schemas-microsoft-com:vml}imagedata",
+                qn("r:id"),
+            ),
+        )
+        for element_name, relationship_attribute in relationship_attributes:
+            for image_element in element.iter(element_name):
+                relationship_id = image_element.get(relationship_attribute)
+                if not relationship_id:
+                    continue
+                image_part = document.part.related_parts.get(relationship_id)
+                if image_part is None:
+                    raise ExtractionError(
+                        f"DOCX 图片关系无法解析：{relationship_id}"
+                    )
+                content_type = getattr(image_part, "content_type", "") or ""
+                if not content_type.startswith("image/"):
+                    continue
+                part_name = str(getattr(image_part, "partname", relationship_id))
+                asset_path = asset_paths_by_part.get(part_name)
+                if asset_path is None:
+                    original_suffix = Path(part_name).suffix
+                    suffix = (
+                        original_suffix
+                        if re.fullmatch(r"\.[A-Za-z0-9]+", original_suffix)
+                        else ".bin"
+                    )
+                    asset_path = (
+                        f"media/asset-{len(visual_asset_payloads) + 1:03d}{suffix}"
+                    )
+                    try:
+                        payload = bytes(image_part.blob)
+                    except Exception as exc:
+                        raise ExtractionError(
+                            f"DOCX 图片无法读取：{part_name}"
+                        ) from exc
+                    asset_paths_by_part[part_name] = asset_path
+                    visual_asset_payloads.append((asset_path, payload))
+
+                visual_location = dict(location)
+                visual_location["visual_path"] = asset_path
+                item = _block(
+                    len(mapped) + 1,
+                    "visual",
+                    f"嵌入图片：{asset_path}",
+                    visual_location,
+                )
+                mapped.append(item)
+                content_blocks.append((item, f"![嵌入视觉证据]({asset_path})"))
 
     for child in document.element.body.iterchildren():
         if isinstance(child, CT_P):
             paragraph_number += 1
             paragraph = Paragraph(child, document)
             text = paragraph.text.strip()
-            if not text:
-                continue
-            level = _docx_heading_level(paragraph)
-            if level is not None:
-                heading_path = _set_docx_heading(headings, level, text)
-                kind = "heading"
-                markdown_level = level + 1
-                markdown = f"{'#' * min(markdown_level, 6)} {text}"
-            else:
-                heading_path = [heading for _, heading in headings]
-                kind = "paragraph"
-                markdown = text
-            item = _block(
-                len(mapped) + 1,
-                kind,
-                text,
+            heading_path = [heading for _, heading in headings]
+            if text:
+                level = _docx_heading_level(paragraph)
+                if level is not None:
+                    heading_path = _set_docx_heading(headings, level, text)
+                    kind = "heading"
+                    markdown_level = level + 1
+                    markdown = f"{'#' * min(markdown_level, 6)} {text}"
+                else:
+                    kind = "paragraph"
+                    markdown = text
+                item = _block(
+                    len(mapped) + 1,
+                    kind,
+                    text,
+                    {
+                        "heading_path": heading_path,
+                        "paragraph": paragraph_number,
+                    },
+                )
+                mapped.append(item)
+                content_blocks.append((item, markdown))
+            add_visual_blocks(
+                paragraph._p,
                 {
                     "heading_path": heading_path,
                     "paragraph": paragraph_number,
                 },
             )
-            mapped.append(item)
-            content_blocks.append((item, markdown))
         elif isinstance(child, CT_Tbl):
             table_number += 1
             table = Table(child, document)
@@ -465,28 +599,35 @@ def _extract_docx(path: Path) -> tuple[str, list[dict[str, Any]], dict[str, Any]
                         for paragraph in cell.paragraphs
                         if paragraph.text.strip()
                     )
-                    if not text:
-                        continue
-                    item = _block(
-                        len(mapped) + 1,
-                        "table_cell",
-                        text,
-                        {
-                            "heading_path": [heading for _, heading in headings],
-                            "table": table_number,
-                            "row": first_row,
-                            "column": first_column,
-                            "row_span": last_row - first_row + 1,
-                            "column_span": last_column - first_column + 1,
-                        },
-                    )
-                    mapped.append(item)
-                    label = f"表 {table_number}，行 {first_row}，列 {first_column}"
-                    content_blocks.append((item, f"**{label}**\n\n{text}"))
+                    location = {
+                        "heading_path": [heading for _, heading in headings],
+                        "table": table_number,
+                        "row": first_row,
+                        "column": first_column,
+                        "row_span": last_row - first_row + 1,
+                        "column_span": last_column - first_column + 1,
+                    }
+                    if text:
+                        item = _block(
+                            len(mapped) + 1,
+                            "table_cell",
+                            text,
+                            location,
+                        )
+                        mapped.append(item)
+                        label = f"表 {table_number}，行 {first_row}，列 {first_column}"
+                        content_blocks.append((item, f"**{label}**\n\n{text}"))
+                    add_visual_blocks(cell._tc, location)
 
     if not isinstance(document, DocumentType):
         raise ExtractionError("DOCX 无法读取：文档结构无效")
-    return _render_content(content_blocks), mapped, {}
+    visual_assets = [relative_path for relative_path, _ in visual_asset_payloads]
+    return (
+        _render_content(content_blocks),
+        mapped,
+        {"needs_visual_assets": visual_assets},
+        visual_asset_payloads,
+    )
 
 
 def _find_pdftoppm() -> Path | None:
@@ -507,7 +648,7 @@ def _render_pdf_pages(path: Path, out_dir: Path, pages: Sequence[int]) -> None:
         return
     pdftoppm = _find_pdftoppm()
     if pdftoppm is None:
-        raise ExtractionError("未找到 pdftoppm，无法将低文本 PDF 页面渲染供视觉读取")
+        raise ExtractionError("未找到 pdftoppm，无法将需视觉检查的 PDF 页面渲染供视觉读取")
     _validate_output_paths(out_dir)
     pages_dir = out_dir / "pages"
     try:
@@ -548,7 +689,61 @@ def _render_pdf_pages(path: Path, out_dir: Path, pages: Sequence[int]) -> None:
             raise ExtractionError(f"PDF 第 {page_number} 页视觉渲染失败：未生成 PNG")
 
 
-def _extract_pdf(path: Path) -> tuple[str, list[dict[str, Any]], dict[str, Any]]:
+def _pdf_object_key(reference: Any, value: Any) -> tuple[Any, ...]:
+    indirect_reference = reference
+    if not hasattr(indirect_reference, "idnum"):
+        indirect_reference = getattr(value, "indirect_reference", None)
+    if hasattr(indirect_reference, "idnum"):
+        return (
+            "indirect",
+            indirect_reference.idnum,
+            getattr(indirect_reference, "generation", 0),
+        )
+    return ("direct", id(value))
+
+
+def _pdf_resolve(value: Any) -> Any:
+    get_object = getattr(value, "get_object", None)
+    return get_object() if callable(get_object) else value
+
+
+def _pdf_resources_have_image(resources: Any, seen: set[tuple[Any, ...]]) -> bool:
+    resources = _pdf_resolve(resources)
+    if resources is None or not hasattr(resources, "get"):
+        return False
+    xobjects = _pdf_resolve(resources.get("/XObject"))
+    if xobjects is None or not hasattr(xobjects, "values"):
+        return False
+    for reference in xobjects.values():
+        value = _pdf_resolve(reference)
+        key = _pdf_object_key(reference, value)
+        if key in seen:
+            continue
+        seen.add(key)
+        if not hasattr(value, "get"):
+            continue
+        subtype = str(value.get("/Subtype"))
+        if subtype == "/Image":
+            return True
+        if subtype == "/Form" and _pdf_resources_have_image(
+            value.get("/Resources"), seen
+        ):
+            return True
+    return False
+
+
+def _pdf_page_has_image(page: Any) -> bool:
+    return _pdf_resources_have_image(page.get("/Resources"), set())
+
+
+def _extract_pdf(
+    path: Path,
+) -> tuple[
+    str,
+    list[dict[str, Any]],
+    dict[str, Any],
+    list[tuple[str, bytes]],
+]:
     try:
         from pypdf import PdfReader
     except ImportError as exc:
@@ -570,11 +765,14 @@ def _extract_pdf(path: Path) -> tuple[str, list[dict[str, Any]], dict[str, Any]]
     for page_number, page in enumerate(reader.pages, start=1):
         try:
             text = (page.extract_text() or "").strip()
+            has_image = _pdf_page_has_image(page)
         except Exception as exc:
             raise ExtractionError(
-                f"PDF 无法读取：第 {page_number} 页文本提取失败：{exc}"
+                f"PDF 无法读取：第 {page_number} 页内容提取失败：{exc}"
             ) from exc
-        needs_visual = sum(not character.isspace() for character in text) < 40
+        needs_visual = (
+            sum(not character.isspace() for character in text) < 40 or has_image
+        )
         visual_path = f"pages/page-{page_number:03d}.png"
         if needs_visual:
             needs_visual_pages.append(page_number)
@@ -588,16 +786,14 @@ def _extract_pdf(path: Path) -> tuple[str, list[dict[str, Any]], dict[str, Any]]
             location,
         )
         mapped.append(item)
-        visual_hint = (
-            f"*此页可搜索文本不足；请查看 `{visual_path}` 进行视觉读取。*"
-        )
+        visual_hint = f"*此页包含需视觉检查的内容；请查看 `{visual_path}`。*"
         page_text = text
         if needs_visual:
             page_text = f"{text}\n\n{visual_hint}" if text else visual_hint
         content_blocks.append((item, f"## 第 {page_number} 页\n\n{page_text}"))
 
     warnings = [
-        f"第 {page_number} 页可搜索文本不足，已渲染供视觉读取。"
+        f"第 {page_number} 页包含需视觉检查的内容，已渲染供视觉读取。"
         for page_number in needs_visual_pages
     ]
     return (
@@ -608,6 +804,7 @@ def _extract_pdf(path: Path) -> tuple[str, list[dict[str, Any]], dict[str, Any]]
             "needs_visual_pages": needs_visual_pages,
             "warnings": warnings,
         },
+        [],
     )
 
 
@@ -650,13 +847,15 @@ def extract_document(input_path: str | Path, out_dir: str | Path) -> dict[str, A
     source_hash = _sha256(source)
     if extension in _MARKDOWN_EXTENSIONS:
         format_name = "markdown"
-        content, source_map, details = _extract_markdown(source)
+        content, source_map, details, visual_asset_payloads = _extract_markdown(
+            source
+        )
     elif extension == ".docx":
         format_name = "docx"
-        content, source_map, details = _extract_docx(source)
+        content, source_map, details, visual_asset_payloads = _extract_docx(source)
     else:
         format_name = "pdf"
-        content, source_map, details = _extract_pdf(source)
+        content, source_map, details, visual_asset_payloads = _extract_pdf(source)
 
     manifest: dict[str, Any] = {
         "source_file": source.name,
@@ -665,9 +864,17 @@ def extract_document(input_path: str | Path, out_dir: str | Path) -> dict[str, A
         "block_count": len(source_map),
         "warnings": [],
         "needs_visual_pages": [],
+        "needs_visual_assets": [],
     }
     manifest.update(details)
-    _publish_outputs_transactionally(source, output, content, source_map, manifest)
+    _publish_outputs_transactionally(
+        source,
+        output,
+        content,
+        source_map,
+        manifest,
+        visual_asset_payloads,
+    )
     return manifest
 
 
