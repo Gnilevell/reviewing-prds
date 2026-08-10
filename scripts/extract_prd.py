@@ -55,6 +55,22 @@ def _is_within(path: Path, directory: Path) -> bool:
     return path == directory or directory in path.parents
 
 
+def _existing_parent_matches_output(source: Path, out_dir: Path) -> bool:
+    if not out_dir.exists():
+        return False
+    candidate = source.parent
+    while True:
+        try:
+            if os.path.samefile(candidate, out_dir):
+                return True
+        except OSError:
+            pass
+        parent = candidate.parent
+        if parent == candidate:
+            return False
+        candidate = parent
+
+
 def _validate_output_paths(out_dir: Path) -> None:
     if out_dir.is_symlink():
         raise ExtractionError(f"拒绝使用符号链接作为输出目录：{out_dir}")
@@ -619,8 +635,10 @@ def extract_document(input_path: str | Path, out_dir: str | Path) -> dict[str, A
         }
     except OSError as exc:
         raise ExtractionError(f"无法解析输入或输出路径：{exc}") from exc
-    if _is_within(absolute_source, absolute_output) or _is_within(
-        resolved_source, resolved_output
+    if (
+        _is_within(absolute_source, absolute_output)
+        or _is_within(resolved_source, resolved_output)
+        or _existing_parent_matches_output(source, output)
     ):
         raise ExtractionError("输入文件不能位于输出目录或其子目录中")
     if resolved_source in conflicting_outputs:

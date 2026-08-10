@@ -249,6 +249,29 @@ class ExtractPrdTests(unittest.TestCase):
         self.assertEqual(sibling_source.read_bytes(), before_bytes)
         self.assertEqual(sibling_source.stat().st_ino, before_inode)
 
+    def test_case_alias_of_existing_output_rejects_internal_input(self):
+        module = load_extractor()
+        actual_out = self.root / "OutputCase"
+        actual_out.mkdir()
+        alias_out = self.root / "outputcase"
+        if not alias_out.exists() or not os.path.samefile(actual_out, alias_out):
+            self.skipTest("当前文件系统卷区分路径大小写")
+
+        source = actual_out / "input.md"
+        source.write_text("# 大小写别名输入\n", encoding="utf-8")
+        before_bytes = source.read_bytes()
+        before_hash = hashlib.sha256(before_bytes).hexdigest()
+        before_inode = source.stat().st_ino
+
+        with self.assertRaisesRegex(
+            module.ExtractionError, "输入文件不能位于输出目录"
+        ):
+            module.extract_document(source, alias_out)
+
+        self.assertEqual(source.read_bytes(), before_bytes)
+        self.assertEqual(hashlib.sha256(source.read_bytes()).hexdigest(), before_hash)
+        self.assertEqual(source.stat().st_ino, before_inode)
+
     def test_managed_output_symlinks_are_rejected_before_writing(self):
         module = load_extractor()
         source = self.root / "sample.md"
