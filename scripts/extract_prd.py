@@ -20,6 +20,8 @@ class ExtractionError(RuntimeError):
     """Raised when a document cannot be extracted safely."""
 
 
+NORMALIZATION_SCHEMA = 2
+
 _MARKDOWN_EXTENSIONS = {".md", ".markdown"}
 _SUPPORTED_EXTENSIONS = _MARKDOWN_EXTENSIONS | {".docx", ".pdf"}
 _ATX_HEADING = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.+?)[ \t]*$")
@@ -903,6 +905,7 @@ def extract_document(input_path: str | Path, out_dir: str | Path) -> dict[str, A
         content, source_map, details, visual_asset_payloads = _extract_pdf(source)
 
     manifest: dict[str, Any] = {
+        "normalization_schema": NORMALIZATION_SCHEMA,
         "source_file": source.name,
         "format": format_name,
         "sha256": source_hash,
