@@ -223,6 +223,120 @@ class ExtractPrdTests(unittest.TestCase):
 
         self.assertTrue(module._pdf_resources_have_image(page_resources, set()))
 
+    def test_render_pdf_pages_batches_sorted_contiguous_pages_once(self):
+        module = load_extractor()
+        source = self.root / "source.pdf"
+        source.write_bytes(b"placeholder")
+        out = self.root / "out"
+        out.mkdir()
+        commands = []
+
+        def fake_pdftoppm(command, **kwargs):
+            commands.append(command)
+            start = int(command[command.index("-f") + 1])
+            end = int(command[command.index("-l") + 1])
+            output_prefix = Path(command[-1])
+            if "-singlefile" in command:
+                output_prefix.with_suffix(".png").write_bytes(b"single")
+            else:
+                for page_number in range(start, end + 1):
+                    Path(f"{output_prefix}-{page_number:02d}.png").write_bytes(
+                        f"page-{page_number}".encode()
+                    )
+            return subprocess.CompletedProcess(command, 0, "", "")
+
+        with (
+            mock.patch.object(module, "_find_pdftoppm", return_value=Path("/fake/pdftoppm")),
+            mock.patch.object(module.subprocess, "run", side_effect=fake_pdftoppm),
+        ):
+            module._render_pdf_pages(source, out, [4, 2, 3, 1, 2])
+
+        self.assertEqual(len(commands), 1)
+        command = commands[0]
+        self.assertEqual(command[command.index("-f") + 1], "1")
+        self.assertEqual(command[command.index("-l") + 1], "4")
+        self.assertEqual(command[command.index("-r") + 1], "180")
+        self.assertNotIn("-singlefile", command)
+        for page_number in range(1, 5):
+            self.assertEqual(
+                (out / f"pages/page-{page_number:03d}.png").read_bytes(),
+                f"page-{page_number}".encode(),
+            )
+
+    def test_render_pdf_pages_uses_one_process_per_contiguous_range(self):
+        module = load_extractor()
+        source = self.root / "source.pdf"
+        source.write_bytes(b"placeholder")
+        out = self.root / "out"
+        out.mkdir()
+        rendered_ranges = []
+
+        def fake_pdftoppm(command, **kwargs):
+            start = int(command[command.index("-f") + 1])
+            end = int(command[command.index("-l") + 1])
+            rendered_ranges.append((start, end))
+            output_prefix = Path(command[-1])
+            if "-singlefile" in command:
+                output_prefix.with_suffix(".png").write_bytes(b"single")
+            else:
+                for page_number in range(start, end + 1):
+                    Path(f"{output_prefix}-{page_number}.png").write_bytes(b"range")
+            return subprocess.CompletedProcess(command, 0, "", "")
+
+        with (
+            mock.patch.object(module, "_find_pdftoppm", return_value=Path("/fake/pdftoppm")),
+            mock.patch.object(module.subprocess, "run", side_effect=fake_pdftoppm),
+        ):
+            module._render_pdf_pages(source, out, [5, 1, 4, 2])
+
+        self.assertEqual(rendered_ranges, [(1, 2), (4, 5)])
+        self.assertEqual(
+            sorted(path.name for path in (out / "pages").glob("page-*.png")),
+            ["page-001.png", "page-002.png", "page-004.png", "page-005.png"],
+        )
+
+    def test_repeated_images_across_pdf_pages_render_in_one_process(self):
+        module = load_extractor()
+        image_path = self.root / "repeated.png"
+        Image.new("RGB", (24, 24), (25, 80, 170)).save(image_path)
+        source = self.root / "repeated-images.pdf"
+        pdf = canvas.Canvas(str(source), pagesize=A4)
+        for page_number in range(1, 4):
+            pdf.drawImage(str(image_path), 72, 720, width=40, height=40)
+            pdf.drawString(
+                72,
+                800,
+                f"Page {page_number} contains enough searchable requirement text for direct review and citation.",
+            )
+            pdf.showPage()
+        pdf.save()
+        commands = []
+
+        def fake_pdftoppm(command, **kwargs):
+            commands.append(command)
+            start = int(command[command.index("-f") + 1])
+            end = int(command[command.index("-l") + 1])
+            output_prefix = Path(command[-1])
+            if "-singlefile" in command:
+                output_prefix.with_suffix(".png").write_bytes(b"single")
+            else:
+                for page_number in range(start, end + 1):
+                    Path(f"{output_prefix}-{page_number}.png").write_bytes(b"batch")
+            return subprocess.CompletedProcess(command, 0, "", "")
+
+        with (
+            mock.patch.object(module, "_find_pdftoppm", return_value=Path("/fake/pdftoppm")),
+            mock.patch.object(module.subprocess, "run", side_effect=fake_pdftoppm),
+        ):
+            manifest = module.extract_document(source, self.root / "out")
+
+        self.assertEqual(manifest["needs_visual_pages"], [1, 2, 3])
+        self.assertEqual(len(commands), 1)
+        for page_number in range(1, 4):
+            self.assertTrue(
+                (self.root / f"out/pages/page-{page_number:03d}.png").is_file()
+            )
+
     def test_scan_pdf_renders_low_text_page_for_visual_reading(self):
         module = load_extractor()
         source = self.root / "scan.pdf"
@@ -521,6 +635,65 @@ class ExtractPrdTests(unittest.TestCase):
         }
         self.assertEqual(after, before)
         self.assertNotEqual(write_directories, [out])
+
+    def test_failed_pdf_range_render_preserves_complete_previous_output(self):
+        module = load_extractor()
+        source = self.root / "gapped-visual-pages.pdf"
+        pdf = canvas.Canvas(str(source), pagesize=A4)
+        for page_number in range(1, 6):
+            if page_number == 3:
+                pdf.drawString(
+                    72,
+                    800,
+                    "This middle page contains enough searchable requirement text and needs no visual rendering.",
+                )
+            else:
+                pdf.rect(72, 700, 300, 80, fill=1)
+            pdf.showPage()
+        pdf.save()
+
+        out = self.root / "out"
+        pages = out / "pages"
+        pages.mkdir(parents=True)
+        (out / "content.md").write_bytes(b"old-content")
+        (out / "source-map.json").write_bytes(b'{"old": "map"}')
+        (out / "manifest.json").write_bytes(b'{"old": "manifest"}')
+        (pages / "page-999.png").write_bytes(b"old-page")
+        before = {
+            path.relative_to(out): path.read_bytes()
+            for path in out.rglob("*")
+            if path.is_file()
+        }
+        rendered_ranges = []
+
+        def fail_second_range(command, **kwargs):
+            start = int(command[command.index("-f") + 1])
+            end = int(command[command.index("-l") + 1])
+            rendered_ranges.append((start, end))
+            if start == 4:
+                return subprocess.CompletedProcess(command, 1, "", "range failed")
+            output_prefix = Path(command[-1])
+            if "-singlefile" in command:
+                output_prefix.with_suffix(".png").write_bytes(b"single")
+            else:
+                for page_number in range(start, end + 1):
+                    Path(f"{output_prefix}-{page_number}.png").write_bytes(b"batch")
+            return subprocess.CompletedProcess(command, 0, "", "")
+
+        with (
+            mock.patch.object(module, "_find_pdftoppm", return_value=Path("/fake/pdftoppm")),
+            mock.patch.object(module.subprocess, "run", side_effect=fail_second_range),
+        ):
+            with self.assertRaisesRegex(module.ExtractionError, "第 4-5 页"):
+                module.extract_document(source, out)
+
+        after = {
+            path.relative_to(out): path.read_bytes()
+            for path in out.rglob("*")
+            if path.is_file()
+        }
+        self.assertEqual(rendered_ranges, [(1, 2), (4, 5)])
+        self.assertEqual(after, before)
 
     def test_failed_docx_asset_publish_preserves_previous_media(self):
         module = load_extractor()

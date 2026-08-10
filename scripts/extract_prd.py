@@ -643,6 +643,30 @@ def _find_pdftoppm() -> Path | None:
     return None
 
 
+def _continuous_page_ranges(pages: Sequence[int]) -> list[tuple[int, int]]:
+    sorted_pages = sorted(set(pages))
+    if not sorted_pages:
+        return []
+    ranges: list[tuple[int, int]] = []
+    range_start = sorted_pages[0]
+    range_end = range_start
+    for page_number in sorted_pages[1:]:
+        if page_number == range_end + 1:
+            range_end = page_number
+            continue
+        ranges.append((range_start, range_end))
+        range_start = page_number
+        range_end = page_number
+    ranges.append((range_start, range_end))
+    return ranges
+
+
+def _page_range_label(range_start: int, range_end: int) -> str:
+    if range_start == range_end:
+        return f"第 {range_start} 页"
+    return f"第 {range_start}-{range_end} 页"
+
+
 def _render_pdf_pages(path: Path, out_dir: Path, pages: Sequence[int]) -> None:
     if not pages:
         return
@@ -657,36 +681,57 @@ def _render_pdf_pages(path: Path, out_dir: Path, pages: Sequence[int]) -> None:
     except OSError as exc:
         raise ExtractionError(f"无法创建 PDF 页面输出目录：{exc}") from exc
 
-    for page_number in pages:
-        output_prefix = pages_dir / f"page-{page_number:03d}"
-        _validate_managed_file(output_prefix.with_suffix(".png"))
-        command = [
-            str(pdftoppm),
-            "-f",
-            str(page_number),
-            "-l",
-            str(page_number),
-            "-r",
-            "180",
-            "-png",
-            "-singlefile",
-            str(path),
-            str(output_prefix),
-        ]
+    for range_start, range_end in _continuous_page_ranges(pages):
+        range_label = _page_range_label(range_start, range_end)
         try:
-            result = subprocess.run(
-                command,
-                check=False,
-                capture_output=True,
-                text=True,
-            )
+            with tempfile.TemporaryDirectory(
+                prefix=".render-", dir=pages_dir
+            ) as render_directory_name:
+                output_prefix = Path(render_directory_name) / "page"
+                command = [
+                    str(pdftoppm),
+                    "-f",
+                    str(range_start),
+                    "-l",
+                    str(range_end),
+                    "-r",
+                    "180",
+                    "-png",
+                    str(path),
+                    str(output_prefix),
+                ]
+                result = subprocess.run(
+                    command,
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                )
+                if result.returncode != 0:
+                    detail = result.stderr.strip() or "pdftoppm 返回非零状态"
+                    raise ExtractionError(
+                        f"PDF {range_label}视觉渲染失败：{detail}"
+                    )
+
+                rendered_pages: dict[int, Path] = {}
+                for rendered_path in Path(render_directory_name).iterdir():
+                    match = re.fullmatch(r"page-(\d+)\.png", rendered_path.name)
+                    if match:
+                        rendered_pages[int(match.group(1))] = rendered_path
+                for page_number in range(range_start, range_end + 1):
+                    rendered_path = rendered_pages.get(page_number)
+                    if rendered_path is None:
+                        raise ExtractionError(
+                            f"PDF {range_label}视觉渲染失败："
+                            f"未生成第 {page_number} 页 PNG"
+                        )
+                    _validate_managed_file(rendered_path)
+                    page_path = pages_dir / f"page-{page_number:03d}.png"
+                    _validate_managed_file(page_path)
+                    os.replace(rendered_path, page_path)
+        except ExtractionError:
+            raise
         except OSError as exc:
-            raise ExtractionError(f"PDF 第 {page_number} 页视觉渲染失败：{exc}") from exc
-        if result.returncode != 0:
-            detail = result.stderr.strip() or "pdftoppm 返回非零状态"
-            raise ExtractionError(f"PDF 第 {page_number} 页视觉渲染失败：{detail}")
-        if not output_prefix.with_suffix(".png").is_file():
-            raise ExtractionError(f"PDF 第 {page_number} 页视觉渲染失败：未生成 PNG")
+            raise ExtractionError(f"PDF {range_label}视觉渲染失败：{exc}") from exc
 
 
 def _pdf_object_key(reference: Any, value: Any) -> tuple[Any, ...]:
