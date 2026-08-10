@@ -24,10 +24,21 @@ description: Use when users ask to review, audit, or evaluate a PRD, product req
 
 ## 2. 提取并验证原文
 
+先选择运行时：
+
+1. 在 Codex Desktop 中，只要当前环境提供 `load_workspace_dependencies`，就必须先调用它；令 `PRD_PYTHON="<返回的捆绑 Python 可执行文件绝对路径>"`。不得跳过 loader 或自行猜测 runtime 缓存路径。
+2. 当前环境没有 workspace dependency loader 时，令 `PRD_PYTHON="python3"`。
+3. 按输入格式做最小导入预检：DOCX 运行 `"$PRD_PYTHON" -c 'import docx'`；PDF 运行 `"$PRD_PYTHON" -c 'import pypdf'`；Markdown 不需要额外依赖。
+4. 预检失败时立即停止，只给出以下安装命令；不得自动安装，也不得跳过提取继续猜测内容：
+
+   ```bash
+   "$PRD_PYTHON" -m pip install -r "<skill-dir>/requirements.txt"
+   ```
+
 支持 Markdown（`.md`、`.markdown`）、DOCX、文本 PDF 和扫描 PDF。若 `NORMALIZED/manifest.json` 不存在，只对选定的主 PRD 运行：
 
 ```bash
-python3 "<skill-dir>/scripts/extract_prd.py" "<INPUT>" --out "<NORMALIZED>"
+"$PRD_PYTHON" "<skill-dir>/scripts/extract_prd.py" "<INPUT>" --out "<NORMALIZED>"
 ```
 
 若 manifest 已存在则复用，不先重跑提取器。读取 `NORMALIZED/manifest.json`、`content.md` 和 `source-map.json`，并在写任何报告前确认 `manifest.sha256` 与第 1 节计算的完整 SHA-256 完全一致；不一致时停止，不覆盖该 `SOURCE_DIR`。
