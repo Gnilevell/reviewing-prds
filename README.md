@@ -1,0 +1,139 @@
+# reviewing-prds
+
+`reviewing-prds` 是一个用于审核产品需求文档的 Codex Skill。它根据 PRD 的实际复杂度裁剪审核范围，检查模块内问题和跨章节矛盾，并要求每条发现回到原文证据。
+
+Skill 支持 Markdown、DOCX、文本 PDF 和扫描 PDF。原文件始终只读；规范化内容和报告写入独立审核目录。
+
+## 审核方式
+
+- **直接报告**：L1/L2 默认使用，一次生成完整报告。
+- **逐步审核**：L3/L4 默认使用。先完成整体总检，再按模块追加；每轮只追加一个模块并停顿确认。
+- 用户明确指定方式时，以用户选择为准。
+
+审核不使用百分制。问题严重度分为“阻断、高、中、低”，模块状态按“通过、需修改、待确认、不适用、无法评估”记录。
+
+## 安装
+
+克隆到 Codex Skills 目录：
+
+```bash
+git clone https://github.com/Gnilevell/reviewing-prds.git \
+  "$CODEX_HOME/skills/reviewing-prds"
+```
+
+安装 DOCX 和 PDF 提取依赖：
+
+```bash
+python3 -m pip install -r "$CODEX_HOME/skills/reviewing-prds/requirements.txt"
+```
+
+PDF 视觉页依赖 `pdftoppm`。macOS 可通过 Poppler 安装：
+
+```bash
+brew install poppler
+```
+
+在 Codex Desktop 中，Skill 会优先使用应用提供的捆绑 Python；找不到所需模块时会停止并给出安装命令，不会自动修改 Python 环境。
+
+## 使用
+
+直接调用 Skill 并提供一个主 PRD 文件：
+
+```text
+Use $reviewing-prds to review this PRD and return evidence-backed findings.
+```
+
+也可以明确指定模式：
+
+```text
+使用 $reviewing-prds 直接审核这个 PRD。
+```
+
+```text
+使用 $reviewing-prds 逐步审核这个 PRD，先做整体总检。
+```
+
+单次任务只审核一个主 PRD。参考附件可以作为补充证据，但不会与另一个主 PRD 合并审核。
+
+## 输出
+
+如果输入位于产品工作区，结果默认写入工作区的 `review/`；独立文件写入同级 `<原文件名>-review/`。每个文件版本使用“安全化文件名 + SHA-256 前 12 位”隔离。
+
+```text
+<review-root>/
+└── <source-key>/
+    ├── _normalized/
+    │   ├── content.md
+    │   ├── source-map.json
+    │   ├── manifest.json
+    │   ├── pages/              # 需要视觉读取的 PDF 页面
+    │   └── media/              # DOCX 中的嵌入图片
+    ├── direct/
+    │   └── PRD-review.md
+    └── progressive/
+        ├── PRD-review.md
+        ├── _review-plan.md
+        └── _findings-log.md
+```
+
+直接模式和逐步模式共享只读的规范化结果，但报告互不覆盖。输入内容变化后，新的 SHA-256 会创建新的版本目录。
+
+## 提取器
+
+提取器也可以单独运行：
+
+```bash
+python3 scripts/extract_prd.py <input-file> --out <output-directory>
+```
+
+输出包括：
+
+- `content.md`：带稳定块编号的规范化文本。
+- `source-map.json`：块编号到标题、行号、段落、表格单元格、页码或视觉资产的映射。
+- `manifest.json`：来源、格式、SHA-256、页数、警告和待视觉读取项。
+- `pages/page-NNN.png`：PDF 中文本不足或含图片证据的页面，180 DPI。
+- `media/asset-NNN.*`：DOCX 中需要单独读取的嵌入图片。
+
+写入采用临时目录和替换提交。提取失败时，已有的完整输出会保留。
+
+## 审核规则
+
+量规覆盖以下内容：
+
+- 背景、目标与范围
+- 用户、角色与场景
+- 方案概述与主流程
+- 功能需求与交互
+- 业务规则、状态与异常
+- 数据、指标与埋点
+- 权限、非功能与依赖
+- 验收、上线、运营与风险
+
+同时检查目标、角色、权限、流程、状态、规则、数据、异常和验收之间的一致性。每条发现必须包含来源定位、原文或“全文未见”、判断、影响、建议和可直接采用的建议文本。原文外推断统一标记为 `[待确认]`。
+
+## 限制
+
+- 不支持损坏、加密或格式不受支持的文件；遇到这些情况会停止审核。
+- 扫描 PDF 不在提取脚本内执行 OCR。脚本生成页面图片，由具备视觉能力的宿主读取。
+- 页面图片本身缺字、裁切或严重模糊时，Skill 会把受影响范围标为“无法评估”，不会用通用清单猜测原文。
+- DOCX 的复杂绘图、SmartArt 或第三方嵌入对象不一定能转换为结构化文本；可提取的图片会保留为视觉资产。
+- Skill 给出产品评审意见，不替代安全、法律、财务或合规专项评审。
+
+## 测试
+
+安装测试依赖后运行：
+
+```bash
+python3 -m pip install -r requirements-test.txt
+python3 -m unittest discover -s tests -p 'test_*.py' -v
+```
+
+`tests/evals/` 记录了 Skill 启用前后的行为场景，包括 L1 文案变更、L3 多角色流程、扫描 PDF 和 DOCX 视觉证据。
+
+## 贡献
+
+后续改动请使用 `agent/<description>` 分支并提交 Draft PR。行为变更需要补充单测或 `tests/evals/` 场景，并确保原文件只读、结论可追溯。
+
+## License
+
+[MIT](LICENSE)
