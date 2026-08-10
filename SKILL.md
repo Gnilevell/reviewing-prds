@@ -26,14 +26,45 @@ description: Use when users ask to review, audit, or evaluate a PRD, product req
 
 先选择运行时：
 
-1. 在 Codex Desktop 中，只要当前环境提供 `load_workspace_dependencies`，就必须先调用它；令 `PRD_PYTHON="<返回的捆绑 Python 可执行文件绝对路径>"`。不得跳过 loader 或自行猜测 runtime 缓存路径。
-2. 当前环境没有 workspace dependency loader 时，令 `PRD_PYTHON="python3"`。
-3. 按输入格式做最小导入预检：DOCX 运行 `"$PRD_PYTHON" -c 'import docx'`；PDF 运行 `"$PRD_PYTHON" -c 'import pypdf'`；Markdown 不需要额外依赖。
-4. 预检失败时立即停止，只给出以下安装命令；不得自动安装，也不得跳过提取继续猜测内容：
+1. 按输入格式设置模块要求：DOCX 令 `PRD_MODULE="docx"`，PDF 令 `PRD_MODULE="pypdf"`，Markdown 令 `PRD_MODULE=""`。
+2. 在 Codex Desktop 中，只要当前环境提供 `load_workspace_dependencies`，就必须先调用它；令 `PRD_PYTHON="<返回的捆绑 Python 可执行文件绝对路径>"`。不得跳过 loader。
+3. 只有 loader 不可用时，才运行下列命令。DOCX/PDF 会遍历与 `"$HOME"/.cache/codex-runtimes/*/dependencies/python/bin/python3` 匹配的可执行文件，并选择第一个通过所需模块导入的候选；Markdown 不需要模块，直接优先使用当前 `python3`。不得写死 runtime 版本或完整缓存路径。
 
    ```bash
-   "$PRD_PYTHON" -m pip install -r "<skill-dir>/requirements.txt"
+   PRD_PYTHON=""
+   if [ -z "$PRD_MODULE" ]; then
+     PRD_PYTHON="python3"
+   else
+     RUNTIME_ROOT="$HOME/.cache/codex-runtimes"
+     if [ -d "$RUNTIME_ROOT" ]; then
+       while IFS= read -r candidate; do
+         if [ -x "$candidate" ] && "$candidate" -c "import $PRD_MODULE" >/dev/null 2>&1; then
+           PRD_PYTHON="$candidate"
+           break
+         fi
+       done < <(
+         find -L "$RUNTIME_ROOT" \
+           -path "$RUNTIME_ROOT/*/dependencies/python/bin/python3" \
+           -type f -perm -111 2>/dev/null | sort
+       )
+     fi
+     if [ -z "$PRD_PYTHON" ]; then
+       PRD_PYTHON="python3"
+     fi
+   fi
    ```
+
+   这里用 `find` 而不是直接展开 glob，因此 zsh/bash 在无匹配候选时都会安全进入 `python3` 回退，不会因 glob 报错或把未展开的模式误判为成功。
+4. DOCX/PDF 在最终选定运行时后做同样的导入预检；Markdown 跳过。预检失败时打印安装命令并以失败状态停止；不得自动安装，也不得跳过提取继续猜测内容：
+
+   ```bash
+   if [ -n "$PRD_MODULE" ] && ! "$PRD_PYTHON" -c "import $PRD_MODULE" >/dev/null 2>&1; then
+     printf '依赖预检失败，请运行：\n"%s" -m pip install -r "<skill-dir>/requirements.txt"\n' "$PRD_PYTHON" >&2
+     exit 1
+   fi
+   ```
+
+PDF 的 `pdftoppm` 不属于运行时选择条件；提取器会自行定位它。
 
 支持 Markdown（`.md`、`.markdown`）、DOCX、文本 PDF 和扫描 PDF。若 `NORMALIZED/manifest.json` 不存在，只对选定的主 PRD 运行：
 
