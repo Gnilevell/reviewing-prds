@@ -11,16 +11,16 @@ description: Use when users ask to review, audit, or evaluate a PRD, product req
 
 单次审核只接受一个主 PRD 文件。用户提供多个 PRD 时，先停止并让用户选择当前文件，或要求逐份建立独立审核任务；不得循环写入同一审核目录，也不得暗中合并多个 PRD。参考附件只能作为当前主 PRD 的补充证据，不能作为第二个主 PRD 一并审核。
 
-从输入文件所在目录逐级向上查找，最近一个包含以下任一项的祖先视为产品工作区：`prd/`、`shaping/`、`prototype/`、`00-intake.md`、`01-product-shaping.md`。先计算输入文件的 SHA-256，再定义目录：
+从输入文件所在目录逐级向上查找，最近一个包含以下任一项的祖先视为产品工作区：`prd/`、`shaping/`、`prototype/`、`00-intake.md`、`01-product-shaping.md`。当前规范化版本为整数 `2`，令 `NORMALIZATION_SCHEMA=2`。先计算输入文件的 SHA-256，再定义目录：
 
 - 找到工作区：`REVIEW_ROOT=<workspace>/review`
 - 未找到工作区：`REVIEW_ROOT=<input-parent>/<input-stem>-review`
 - 将 `input-stem` 中的路径分隔符、控制字符、空白和字母、数字、中文、`.`、`_`、`-` 之外的字符替换为 `-`，去掉开头的点和连字符；结果为空时使用 `prd`
-- `SOURCE_KEY=<安全化 input-stem>-<sha256 前 12 位>`
+- `SOURCE_KEY=<安全化 input-stem>-<sha256 前 12 位>-n<NORMALIZATION_SCHEMA>`
 - `SOURCE_DIR=<REVIEW_ROOT>/<SOURCE_KEY>`
 - `NORMALIZED=<SOURCE_DIR>/_normalized`
 
-只在 `SOURCE_DIR` 内创建规范化内容和审核产物。新版本的 SHA-256 不同，会自然进入新的 `SOURCE_DIR`；不得复用或覆盖旧版本目录。不得修改、覆盖、移动或格式化输入原文。
+只在 `SOURCE_DIR` 内创建规范化内容和审核产物。输入 SHA-256 或规范化版本不同，都会进入新的 `SOURCE_DIR`；不得复用或覆盖旧版本目录。升级前生成的不带 `-n<版本>` 的目录继续保留，但不再读取。不得修改、覆盖、移动或格式化输入原文。
 
 ## 2. 提取并验证原文
 
@@ -72,7 +72,7 @@ PDF 的 `pdftoppm` 不属于运行时选择条件；提取器会自行定位它�
 "$PRD_PYTHON" "<skill-dir>/scripts/extract_prd.py" "<INPUT>" --out "<NORMALIZED>"
 ```
 
-若 manifest 已存在则复用，不先重跑提取器。读取 `NORMALIZED/manifest.json`、`content.md` 和 `source-map.json`，同时检查 `manifest.needs_visual_pages` 与 `manifest.needs_visual_assets`，并在写任何报告前确认 `manifest.sha256` 与第 1 节计算的完整 SHA-256 完全一致；不一致时停止，不覆盖该 `SOURCE_DIR`。
+若 manifest 已存在则先验证，再决定是否复用，不先重跑提取器。读取 `NORMALIZED/manifest.json`、`content.md` 和 `source-map.json`，同时检查 `manifest.needs_visual_pages` 与 `manifest.needs_visual_assets`，并在写任何报告前确认 `manifest.sha256` 与第 1 节计算的完整 SHA-256 完全一致、`manifest.normalization_schema` 与 `NORMALIZATION_SCHEMA` 完全一致；任一项不一致或字段缺失时停止，不覆盖该 `SOURCE_DIR`，也不读取其中的旧报告。
 
 1. 提取失败、文件加密或格式不支持时停止，报告具体错误和重新提交要求。
 2. `needs_visual_pages` 只用于 PDF。`manifest.format == "pdf"` 时，用图像查看工具逐页打开数组列出的每个 `pages/page-NNN.png`；不得抽样、扩展到未列出的页面或另外提取图片。把页面内容与 `source-map.json` 的页码定位合并使用。数组为空时不查看 PDF 图片。
@@ -100,6 +100,7 @@ PDF 的 `pdftoppm` 不属于运行时选择条件；提取器会自行定位它�
 - 原文未给出的业务范围、风险或行业惯例属于推断；在“判断”开头标记 `[待确认]`。
 - 行业惯例不能写成原文事实，不能仅凭惯例给出“阻断”或“高”。
 - 原文没有对应信息且相关视觉证据均可读时才写“全文未见”，不得伪造引文或位置；可能相关的视觉项不可读时改标“无法评估”。
+- 模块和跨模块维度只使用“健康、需关注、阻断、不适用”；证据不可读或必要输入无法取得时使用特殊状态“无法评估”。“待确认”只属于发现的判断、确认状态或逐步审核的计划状态，不得作为模块状态。
 - 不输出百分制、总分或伪精确评分。
 
 ## 5. 写入审核结果
@@ -110,8 +111,8 @@ PDF 的 `pdftoppm` 不属于运行时选择条件；提取器会自行定位它�
 
 只使用 `REVIEW_DIR=<SOURCE_DIR>/direct`。直接模式不得创建或读取 `_review-plan.md`、`_findings-log.md`；若该目录存在这两个文件，停止并报告目录污染，不把它们用于审核。
 
-- `REVIEW_DIR/PRD-review.md` 已存在且记录哈希与 `manifest.sha256` 一致：默认读取并返回现有报告，不覆盖。
-- 报告已存在但记录哈希不一致：默认停止并报告状态异常；只有用户显式要求重新审核时，才重新生成该模式的 `PRD-review.md`。
+- `REVIEW_DIR/PRD-review.md` 已存在且记录哈希与 `manifest.sha256` 一致、记录规范化版本与 `manifest.normalization_schema` 一致：默认读取并返回现有报告，不覆盖。
+- 报告已存在但记录哈希或规范化版本不一致，或缺少任一字段：默认停止并报告状态异常；不得把旧 schema 报告当作当前审核结果。只有用户显式要求重新审核时，才重新生成该模式的 `PRD-review.md`。
 - 报告不存在时，一次性写入；包含结论、复杂度与范围、模块状态、全部证据化发现和待确认项。
 
 ### 逐步审核
@@ -119,9 +120,9 @@ PDF 的 `pdftoppm` 不属于运行时选择条件；提取器会自行定位它�
 只使用 `REVIEW_DIR=<SOURCE_DIR>/progressive`。在该目录内检查 `_review-plan.md`、`_findings-log.md`、`PRD-review.md` 的状态；不得读取 `direct` 目录判断逐步进度：
 
 - **首次审核**：三个文件均不存在。创建三份文件；`PRD-review.md` 只写整体总检，`_findings-log.md` 记录整体发现。然后停止，等待用户确认计划与第一个模块。
-- **续审**：三个文件均存在。仅当第 1 节计算的输入哈希、`manifest.sha256` 和三处记录哈希全部一致时继续；先完整读取 plan、log、report，再由计划状态确定当前模块，不凭对话记忆猜测进度。
+- **续审**：三个文件均存在。仅当第 1 节计算的输入哈希、`manifest.sha256` 和三处记录哈希全部一致，且 `manifest.normalization_schema` 与三处记录的规范化版本都等于 `NORMALIZATION_SCHEMA` 时继续；先完整读取 plan、log、report，再由计划状态确定当前模块，不凭对话记忆猜测进度。
 - **状态不完整**：三个文件仅存在一部分，或缺少 `NORMALIZED/manifest.json`。立即停止，报告缺失文件；不得自动补建、覆盖或从残留内容猜测状态。
-- **同版本状态异常**：任一记录哈希与输入哈希或 `manifest.sha256` 不一致。立即停止并报告状态损坏；不得覆盖报告、日志或规范化结果。真正的新版本应由新的 `SOURCE_KEY` 进入新的 `SOURCE_DIR`。
+- **同版本状态异常**：任一记录哈希与输入哈希或 `manifest.sha256` 不一致，或任一规范化版本缺失、不一致。立即停止并报告状态损坏；不得覆盖报告、日志或规范化结果。真正的新输入版本或规范化版本应由新的 `SOURCE_KEY` 进入新的 `SOURCE_DIR`。
 
 续审时，计划中唯一“待确认”的模块是当前模块。用户确认后，每轮只审核该模块：把完整模块章节追加到 `PRD-review.md`，把新发现追加到 `_findings-log.md`，并把该模块状态更新为“已完成”。每轮只允许更新 `_review-plan.md` 的模块状态、计划状态和“当前停顿点”。
 

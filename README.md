@@ -10,7 +10,7 @@ Skill 支持 Markdown、DOCX、文本 PDF 和扫描 PDF。原文件始终只读�
 - **逐步审核**：L3/L4 默认使用。先完成整体总检，再按模块追加；每轮只追加一个模块并停顿确认。
 - 用户明确指定方式时，以用户选择为准。
 
-审核不使用百分制。问题严重度分为“阻断、高、中、低”，模块状态按“通过、需修改、待确认、不适用、无法评估”记录。
+审核不使用百分制。问题严重度分为“阻断、高、中、低”，模块状态按“健康、需关注、阻断、不适用”记录；证据不可读时使用特殊状态“无法评估”。
 
 ## 安装
 
@@ -18,13 +18,14 @@ Skill 支持 Markdown、DOCX、文本 PDF 和扫描 PDF。原文件始终只读�
 
 ```bash
 git clone https://github.com/Gnilevell/reviewing-prds.git \
-  "$CODEX_HOME/skills/reviewing-prds"
+  "${CODEX_HOME:-$HOME/.codex}/skills/reviewing-prds"
 ```
 
 安装 DOCX 和 PDF 提取依赖：
 
 ```bash
-python3 -m pip install -r "$CODEX_HOME/skills/reviewing-prds/requirements.txt"
+python3 -m pip install -r \
+  "${CODEX_HOME:-$HOME/.codex}/skills/reviewing-prds/requirements.txt"
 ```
 
 PDF 视觉页依赖 `pdftoppm`。macOS 可通过 Poppler 安装：
@@ -57,7 +58,7 @@ Use $reviewing-prds to review this PRD and return evidence-backed findings.
 
 ## 输出
 
-如果输入位于产品工作区，结果默认写入工作区的 `review/`；独立文件写入同级 `<原文件名>-review/`。每个文件版本使用“安全化文件名 + SHA-256 前 12 位”隔离。
+如果输入位于产品工作区，结果默认写入工作区的 `review/`；独立文件写入同级 `<原文件名（不含扩展名）>-review/`。每个文件版本使用“安全化文件名 + SHA-256 前 12 位 + 规范化版本”隔离。升级后的 Skill 不会复用旧 schema 的规范化缓存或报告。
 
 ```text
 <review-root>/
@@ -90,7 +91,7 @@ python3 scripts/extract_prd.py <input-file> --out <output-directory>
 
 - `content.md`：带稳定块编号的规范化文本。
 - `source-map.json`：块编号到标题、行号、段落、表格单元格、页码或视觉资产的映射。
-- `manifest.json`：来源、格式、SHA-256、页数、警告和待视觉读取项。
+- `manifest.json`：来源、格式、SHA-256、规范化版本、警告和待视觉读取项；PDF 另含 `page_count`。
 - `pages/page-NNN.png`：PDF 中文本不足或含图片证据的页面，180 DPI。
 - `media/asset-NNN.*`：DOCX 中需要单独读取的嵌入图片。
 
