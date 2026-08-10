@@ -1,6 +1,6 @@
 ---
 name: reviewing-prds
-description: Use when users ask to review, audit, evaluate、检查、评估或评审 PRD、产品需求文档、需求规格、功能方案或验收标准。
+description: Use when users ask to review, audit, or evaluate a PRD, product requirements document, acceptance criteria, 产品需求文档、需求规格、功能方案或验收标准。
 ---
 
 # Reviewing PRDs
@@ -8,6 +8,8 @@ description: Use when users ask to review, audit, evaluate、检查、评估或�
 基于原文证据审核逻辑、风险、可实现性与可测试性。保持输入只读；把原文事实与审核推断分开。
 
 ## 1. 确定输出目录
+
+单次审核只接受一个主 PRD 文件。用户提供多个 PRD 时，先停止并让用户选择当前文件，或要求逐份建立独立审核任务；不得循环写入同一审核目录，也不得暗中合并多个 PRD。参考附件只能作为当前主 PRD 的补充证据，不能作为第二个主 PRD 一并审核。
 
 从输入文件所在目录逐级向上查找，最近一个包含以下任一项的祖先视为产品工作区：`prd/`、`shaping/`、`prototype/`、`00-intake.md`、`01-product-shaping.md`。
 
@@ -19,7 +21,7 @@ description: Use when users ask to review, audit, evaluate、检查、评估或�
 
 ## 2. 提取并验证原文
 
-支持 Markdown（`.md`、`.markdown`）、DOCX、文本 PDF 和扫描 PDF。对每个输入先运行：
+支持 Markdown（`.md`、`.markdown`）、DOCX、文本 PDF 和扫描 PDF。新审核只对选定的主 PRD 运行：
 
 ```bash
 python3 "<skill-dir>/scripts/extract_prd.py" "<INPUT>" --out "<NORMALIZED>"
@@ -31,6 +33,8 @@ python3 "<skill-dir>/scripts/extract_prd.py" "<INPUT>" --out "<NORMALIZED>"
 2. `needs_visual_pages` 非空时，用图像查看工具按页码逐页打开 `pages/page-NNN.png`；不得只依赖文本层或抽样查看。
 3. 把视觉页读到的内容与 `source-map.json` 的页码定位合并使用。
 4. 若任一视觉页的图片本身出现缺字方框、关键内容被裁切、严重模糊或其他不可读情况，立即停止内容审核。只在 `PRD-review.md` 报告可读性证据、受影响页码和重新提交未缺字且清晰可读文件的要求；不得补写通用 PRD 清单或推测原文。
+
+逐步续审不得先重跑提取器。先按第 5 节检查状态和哈希；校验通过后复用现有 `NORMALIZED` 内容。
 
 ## 3. 选择审核范围与模式
 
@@ -61,12 +65,17 @@ python3 "<skill-dir>/scripts/extract_prd.py" "<INPUT>" --out "<NORMALIZED>"
 
 ### 逐步审核
 
-1. 先创建 `_review-plan.md`。
-2. 创建 `PRD-review.md`，只写整体总检：复杂度、范围、跨模块矛盾、阻断项及审核顺序。
-3. 创建 `_findings-log.md`，记录整体总检发现。
-4. 停止并等待用户确认计划与第一个模块。
-5. 每次确认后只审核一个模块：把该模块完整章节追加到 `PRD-review.md` 末尾，并把新发现追加到 `_findings-log.md`。只更新 `_review-plan.md` 的状态字段。
-6. 每个模块追加后立即停顿，说明新增发现和待确认问题，等待下一次确认。
+在运行提取器或写入任何审核产物前，检查 `_review-plan.md`、`_findings-log.md`、`PRD-review.md` 的状态：
+
+- **首次审核**：三个文件均不存在。运行提取器后创建三份文件；`PRD-review.md` 只写整体总检，`_findings-log.md` 记录整体发现。然后停止，等待用户确认计划与第一个模块。
+- **续审**：三个文件均存在。先计算当前输入文件的 SHA-256，读取 `NORMALIZED/manifest.json` 和三份文件记录的原文哈希。仅当当前输入哈希、`manifest.sha256` 和三处记录哈希全部一致时继续；先完整读取 plan、log、report，再由计划状态确定当前模块，不凭对话记忆猜测进度。
+- **状态不完整**：三个文件仅存在一部分，或缺少 `NORMALIZED/manifest.json`。立即停止，报告缺失文件；不得自动补建、覆盖或从残留内容猜测状态。
+- **版本变化**：任一哈希不一致。立即停止，要求把输入作为新版本建立独立审核任务；不得覆盖旧报告、旧日志或旧规范化结果。
+
+续审时，计划中唯一“待确认”的模块是当前模块。用户确认后，每轮只审核该模块：把完整模块章节追加到 `PRD-review.md`，把新发现追加到 `_findings-log.md`，并把该模块状态更新为“已完成”。每轮只允许更新 `_review-plan.md` 的模块状态、计划状态和“当前停顿点”。
+
+- 仍有下一个适用模块：把下一模块标为“待确认”，将当前停顿点更新为等待该模块；说明本轮新增发现后停顿。
+- 没有下一个适用模块：把计划状态标为“已完成”，将当前停顿点更新为“全部适用模块审核完成”，在报告末尾追加完成结论；不再生成下一模块，也不再等待下一模块确认。
 
 不得重写、重排或顺手润色已经确认的模块。用户要求修改前文时，只改其明确指定的小节，并在日志中记录状态变化。
 
