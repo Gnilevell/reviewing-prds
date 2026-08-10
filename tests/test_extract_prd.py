@@ -3,9 +3,18 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
+
+from docx import Document
+from PIL import Image
+from pypdf import PdfWriter
+from reportlab.lib.pagesizes import A4
+from reportlab.pdfgen import canvas
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -56,10 +65,6 @@ class ExtractPrdTests(unittest.TestCase):
         self.assertNotIn("\ufeff", (self.root / "out/content.md").read_text())
 
     def test_docx_maps_heading_paragraph_and_table_cell(self):
-        try:
-            from docx import Document
-        except ImportError as exc:
-            self.skipTest(str(exc))
         module = load_extractor()
         source = self.root / "sample.docx"
         doc = Document()
@@ -85,12 +90,26 @@ class ExtractPrdTests(unittest.TestCase):
         self.assertEqual(cell["location"]["row"], 2)
         self.assertEqual(cell["location"]["column"], 2)
 
+    def test_docx_merged_cell_is_mapped_once_with_span(self):
+        module = load_extractor()
+        source = self.root / "merged.docx"
+        doc = Document()
+        table = doc.add_table(rows=3, cols=3)
+        table.cell(0, 0).merge(table.cell(1, 1)).text = "合并区域"
+        table.cell(2, 2).text = "普通单元格"
+        doc.save(source)
+
+        module.extract_document(source, self.root / "out")
+
+        mapping = json.loads((self.root / "out/source-map.json").read_text())
+        merged = [item for item in mapping if item["text"] == "合并区域"]
+        self.assertEqual(len(merged), 1)
+        self.assertEqual(merged[0]["location"]["row"], 1)
+        self.assertEqual(merged[0]["location"]["column"], 1)
+        self.assertEqual(merged[0]["location"]["row_span"], 2)
+        self.assertEqual(merged[0]["location"]["column_span"], 2)
+
     def test_text_pdf_uses_page_numbers_without_visual_fallback(self):
-        try:
-            from reportlab.lib.pagesizes import A4
-            from reportlab.pdfgen import canvas
-        except ImportError as exc:
-            self.skipTest(str(exc))
         module = load_extractor()
         source = self.root / "text.pdf"
         pdf = canvas.Canvas(str(source), pagesize=A4)
@@ -107,11 +126,6 @@ class ExtractPrdTests(unittest.TestCase):
         self.assertIn("Export requirements", mapping[0]["text"])
 
     def test_scan_pdf_renders_low_text_page_for_visual_reading(self):
-        try:
-            from reportlab.lib.pagesizes import A4
-            from reportlab.pdfgen import canvas
-        except ImportError as exc:
-            self.skipTest(str(exc))
         module = load_extractor()
         source = self.root / "scan.pdf"
         pdf = canvas.Canvas(str(source), pagesize=A4)
@@ -125,11 +139,26 @@ class ExtractPrdTests(unittest.TestCase):
         self.assertTrue((self.root / "out/pages/page-001.png").is_file())
         self.assertTrue(any("视觉读取" in warning for warning in manifest["warnings"]))
 
+    def test_sparse_text_pdf_links_visual_page_in_content_and_source_map(self):
+        module = load_extractor()
+        source = self.root / "sparse.pdf"
+        pdf = canvas.Canvas(str(source), pagesize=A4)
+        pdf.drawString(72, 800, "Short text")
+        pdf.showPage()
+        pdf.save()
+
+        out = self.root / "out"
+        with mock.patch.object(module, "_render_pdf_pages") as render_pages:
+            manifest = module.extract_document(source, out)
+
+        visual_path = "pages/page-001.png"
+        self.assertEqual(manifest["needs_visual_pages"], [1])
+        render_pages.assert_called_once_with(source, out, [1])
+        self.assertIn(visual_path, (out / "content.md").read_text())
+        mapping = json.loads((out / "source-map.json").read_text())
+        self.assertEqual(mapping[0]["location"]["visual_path"], visual_path)
+
     def test_encrypted_and_corrupt_pdf_stop_with_clear_errors(self):
-        try:
-            from pypdf import PdfWriter
-        except ImportError as exc:
-            self.skipTest(str(exc))
         module = load_extractor()
         encrypted = self.root / "encrypted.pdf"
         writer = PdfWriter()
@@ -153,6 +182,121 @@ class ExtractPrdTests(unittest.TestCase):
         unsupported.write_text("text", encoding="utf-8")
         with self.assertRaisesRegex(module.ExtractionError, "不支持"):
             module.extract_document(unsupported, self.root / "out")
+
+    def test_managed_output_symlinks_are_rejected_before_writing(self):
+        module = load_extractor()
+        source = self.root / "sample.md"
+        source.write_text("# 标题\n正文\n", encoding="utf-8")
+
+        for managed_name in ("content.md", "source-map.json", "manifest.json"):
+            with self.subTest(managed_name=managed_name):
+                out = self.root / f"out-{managed_name}"
+                out.mkdir()
+                external = self.root / f"external-{managed_name}"
+                external.write_text("不得覆盖", encoding="utf-8")
+                (out / managed_name).symlink_to(external)
+
+                with self.assertRaisesRegex(module.ExtractionError, "符号链接"):
+                    module.extract_document(source, out)
+
+                self.assertEqual(external.read_text(encoding="utf-8"), "不得覆盖")
+                self.assertEqual([path.name for path in out.iterdir()], [managed_name])
+
+    def test_non_regular_managed_output_is_rejected(self):
+        module = load_extractor()
+        source = self.root / "sample.md"
+        source.write_text("# 标题\n正文\n", encoding="utf-8")
+        out = self.root / "out"
+        out.mkdir()
+        (out / "content.md").mkdir()
+
+        with self.assertRaisesRegex(module.ExtractionError, "普通文件"):
+            module.extract_document(source, out)
+
+    def test_visual_output_symlinks_are_rejected_without_following(self):
+        module = load_extractor()
+        source = self.root / "scan.pdf"
+        pdf = canvas.Canvas(str(source), pagesize=A4)
+        pdf.rect(72, 700, 300, 80, fill=1)
+        pdf.showPage()
+        pdf.save()
+
+        external_dir = self.root / "external-pages"
+        external_dir.mkdir()
+        out_with_linked_dir = self.root / "out-linked-dir"
+        out_with_linked_dir.mkdir()
+        (out_with_linked_dir / "pages").symlink_to(external_dir, target_is_directory=True)
+        with self.assertRaisesRegex(module.ExtractionError, "符号链接"):
+            module.extract_document(source, out_with_linked_dir)
+        self.assertEqual(list(external_dir.iterdir()), [])
+
+        external_file = self.root / "external.png"
+        external_file.write_bytes(b"do-not-overwrite")
+        out_with_linked_page = self.root / "out-linked-page"
+        pages = out_with_linked_page / "pages"
+        pages.mkdir(parents=True)
+        (pages / "page-001.png").symlink_to(external_file)
+        with self.assertRaisesRegex(module.ExtractionError, "符号链接"):
+            module.extract_document(source, out_with_linked_page)
+        self.assertEqual(external_file.read_bytes(), b"do-not-overwrite")
+
+    def test_reused_output_removes_only_owned_regular_page_files(self):
+        module = load_extractor()
+        source = self.root / "sample.md"
+        source.write_text("# 标题\n正文\n", encoding="utf-8")
+        out = self.root / "out"
+        pages = out / "pages"
+        pages.mkdir(parents=True)
+        (pages / "page-001.png").write_bytes(b"old")
+        (pages / "page-999.png").write_bytes(b"old")
+        (pages / "notes.png").write_bytes(b"keep")
+        (pages / "page-other.png").write_bytes(b"keep")
+
+        module.extract_document(source, out)
+
+        self.assertFalse((pages / "page-001.png").exists())
+        self.assertFalse((pages / "page-999.png").exists())
+        self.assertEqual((pages / "notes.png").read_bytes(), b"keep")
+        self.assertEqual((pages / "page-other.png").read_bytes(), b"keep")
+
+    def test_cli_success_writes_outputs(self):
+        source = self.root / "sample.md"
+        source.write_text("# 标题\n正文\n", encoding="utf-8")
+        out = self.root / "out"
+
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), str(source), "--out", str(out)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
+        self.assertTrue((out / "content.md").is_file())
+        self.assertTrue((out / "source-map.json").is_file())
+        self.assertTrue((out / "manifest.json").is_file())
+
+    def test_cli_error_uses_stderr_and_nonzero_exit(self):
+        missing = self.root / "missing.md"
+
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT),
+                str(missing),
+                "--out",
+                str(self.root / "out"),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("提取失败", result.stderr)
+        self.assertIn("不存在", result.stderr)
 
 
 if __name__ == "__main__":

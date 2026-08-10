@@ -23,6 +23,8 @@ _SUPPORTED_EXTENSIONS = _MARKDOWN_EXTENSIONS | {".docx", ".pdf"}
 _ATX_HEADING = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.+?)[ \t]*$")
 _SETEXT_HEADING = re.compile(r"^[ \t]*(=+|-+)[ \t]*$")
 _FENCE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
+_MANAGED_OUTPUT_NAMES = ("content.md", "source-map.json", "manifest.json")
+_MANAGED_PAGE = re.compile(r"^page-\d{3,}\.png$")
 
 
 def _sha256(path: Path) -> str:
@@ -40,6 +42,61 @@ def _json_text(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, indent=2) + "\n"
 
 
+def _validate_managed_file(path: Path) -> None:
+    if path.is_symlink():
+        raise ExtractionError(f"拒绝使用符号链接作为 managed 输出：{path}")
+    if path.exists() and not path.is_file():
+        raise ExtractionError(f"managed 输出必须是普通文件：{path}")
+
+
+def _validate_output_paths(out_dir: Path) -> None:
+    if out_dir.is_symlink():
+        raise ExtractionError(f"拒绝使用符号链接作为输出目录：{out_dir}")
+    if out_dir.exists() and not out_dir.is_dir():
+        raise ExtractionError(f"输出路径不是目录：{out_dir}")
+    if not out_dir.exists():
+        return
+
+    for name in _MANAGED_OUTPUT_NAMES:
+        _validate_managed_file(out_dir / name)
+    pages_dir = out_dir / "pages"
+    if pages_dir.is_symlink():
+        raise ExtractionError(f"拒绝使用符号链接作为视觉页目录：{pages_dir}")
+    if pages_dir.exists() and not pages_dir.is_dir():
+        raise ExtractionError(f"视觉页输出路径必须是目录：{pages_dir}")
+    if pages_dir.is_dir():
+        try:
+            managed_pages = [
+                path for path in pages_dir.iterdir() if _MANAGED_PAGE.fullmatch(path.name)
+            ]
+        except OSError as exc:
+            raise ExtractionError(f"无法检查视觉页输出目录：{exc}") from exc
+        for path in managed_pages:
+            _validate_managed_file(path)
+
+
+def _prepare_output_directory(out_dir: Path) -> None:
+    _validate_output_paths(out_dir)
+    try:
+        out_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise ExtractionError(f"无法创建输出目录：{exc}") from exc
+    _validate_output_paths(out_dir)
+
+    pages_dir = out_dir / "pages"
+    if not pages_dir.is_dir():
+        return
+    try:
+        managed_pages = [
+            path for path in pages_dir.iterdir() if _MANAGED_PAGE.fullmatch(path.name)
+        ]
+        for path in managed_pages:
+            _validate_managed_file(path)
+            path.unlink()
+    except OSError as exc:
+        raise ExtractionError(f"无法清理旧视觉页：{exc}") from exc
+
+
 def _write_outputs(
     out_dir: Path,
     content: str,
@@ -48,6 +105,7 @@ def _write_outputs(
 ) -> None:
     try:
         out_dir.mkdir(parents=True, exist_ok=True)
+        _validate_output_paths(out_dir)
         (out_dir / "content.md").write_text(content, encoding="utf-8")
         (out_dir / "source-map.json").write_text(
             _json_text(source_map), encoding="utf-8"
@@ -259,8 +317,25 @@ def _extract_docx(path: Path) -> tuple[str, list[dict[str, Any]], dict[str, Any]
         elif isinstance(child, CT_Tbl):
             table_number += 1
             table = Table(child, document)
-            for row_number, row in enumerate(table.rows, start=1):
-                for column_number, cell in enumerate(row.cells, start=1):
+            grid = [list(row.cells) for row in table.rows]
+            coordinates: dict[int, list[tuple[int, int]]] = {}
+            for row_number, row in enumerate(grid, start=1):
+                for column_number, cell in enumerate(row, start=1):
+                    coordinates.setdefault(id(cell._tc), []).append(
+                        (row_number, column_number)
+                    )
+            seen_cells: set[int] = set()
+            for row_number, row in enumerate(grid, start=1):
+                for column_number, cell in enumerate(row, start=1):
+                    cell_key = id(cell._tc)
+                    if cell_key in seen_cells:
+                        continue
+                    seen_cells.add(cell_key)
+                    cell_coordinates = coordinates[cell_key]
+                    first_row = min(row for row, _ in cell_coordinates)
+                    last_row = max(row for row, _ in cell_coordinates)
+                    first_column = min(column for _, column in cell_coordinates)
+                    last_column = max(column for _, column in cell_coordinates)
                     text = "\n".join(
                         paragraph.text.strip()
                         for paragraph in cell.paragraphs
@@ -275,12 +350,14 @@ def _extract_docx(path: Path) -> tuple[str, list[dict[str, Any]], dict[str, Any]
                         {
                             "heading_path": [heading for _, heading in headings],
                             "table": table_number,
-                            "row": row_number,
-                            "column": column_number,
+                            "row": first_row,
+                            "column": first_column,
+                            "row_span": last_row - first_row + 1,
+                            "column_span": last_column - first_column + 1,
                         },
                     )
                     mapped.append(item)
-                    label = f"表 {table_number}，行 {row_number}，列 {column_number}"
+                    label = f"表 {table_number}，行 {first_row}，列 {first_column}"
                     content_blocks.append((item, f"**{label}**\n\n{text}"))
 
     if not isinstance(document, DocumentType):
@@ -307,14 +384,17 @@ def _render_pdf_pages(path: Path, out_dir: Path, pages: Sequence[int]) -> None:
     pdftoppm = _find_pdftoppm()
     if pdftoppm is None:
         raise ExtractionError("未找到 pdftoppm，无法将低文本 PDF 页面渲染供视觉读取")
+    _validate_output_paths(out_dir)
     pages_dir = out_dir / "pages"
     try:
         pages_dir.mkdir(parents=True, exist_ok=True)
+        _validate_output_paths(out_dir)
     except OSError as exc:
         raise ExtractionError(f"无法创建 PDF 页面输出目录：{exc}") from exc
 
     for page_number in pages:
         output_prefix = pages_dir / f"page-{page_number:03d}"
+        _validate_managed_file(output_prefix.with_suffix(".png"))
         command = [
             str(pdftoppm),
             "-f",
@@ -344,9 +424,7 @@ def _render_pdf_pages(path: Path, out_dir: Path, pages: Sequence[int]) -> None:
             raise ExtractionError(f"PDF 第 {page_number} 页视觉渲染失败：未生成 PNG")
 
 
-def _extract_pdf(
-    path: Path, out_dir: Path
-) -> tuple[str, list[dict[str, Any]], dict[str, Any]]:
+def _extract_pdf(path: Path) -> tuple[str, list[dict[str, Any]], dict[str, Any]]:
     try:
         from pypdf import PdfReader
     except ImportError as exc:
@@ -372,22 +450,28 @@ def _extract_pdf(
             raise ExtractionError(
                 f"PDF 无法读取：第 {page_number} 页文本提取失败：{exc}"
             ) from exc
-        if sum(not character.isspace() for character in text) < 40:
+        needs_visual = sum(not character.isspace() for character in text) < 40
+        visual_path = f"pages/page-{page_number:03d}.png"
+        if needs_visual:
             needs_visual_pages.append(page_number)
+        location: dict[str, Any] = {"page": page_number}
+        if needs_visual:
+            location["visual_path"] = visual_path
         item = _block(
             len(mapped) + 1,
             "page",
             text,
-            {"page": page_number},
+            location,
         )
         mapped.append(item)
-        page_text = text or (
-            f"*此页未提取到足够的可搜索文本；请查看 "
-            f"`pages/page-{page_number:03d}.png`。*"
+        visual_hint = (
+            f"*此页可搜索文本不足；请查看 `{visual_path}` 进行视觉读取。*"
         )
+        page_text = text
+        if needs_visual:
+            page_text = f"{text}\n\n{visual_hint}" if text else visual_hint
         content_blocks.append((item, f"## 第 {page_number} 页\n\n{page_text}"))
 
-    _render_pdf_pages(path, out_dir, needs_visual_pages)
     warnings = [
         f"第 {page_number} 页可搜索文本不足，已渲染供视觉读取。"
         for page_number in needs_visual_pages
@@ -428,6 +512,7 @@ def extract_document(input_path: str | Path, out_dir: str | Path) -> dict[str, A
         raise ExtractionError("输出目录会覆盖输入文件，请选择其他输出目录")
     if output.exists() and not output.is_dir():
         raise ExtractionError(f"输出路径不是目录：{output}")
+    _validate_output_paths(output)
 
     source_hash = _sha256(source)
     if extension in _MARKDOWN_EXTENSIONS:
@@ -438,7 +523,7 @@ def extract_document(input_path: str | Path, out_dir: str | Path) -> dict[str, A
         content, source_map, details = _extract_docx(source)
     else:
         format_name = "pdf"
-        content, source_map, details = _extract_pdf(source, output)
+        content, source_map, details = _extract_pdf(source)
 
     manifest: dict[str, Any] = {
         "source_file": source.name,
@@ -449,6 +534,9 @@ def extract_document(input_path: str | Path, out_dir: str | Path) -> dict[str, A
         "needs_visual_pages": [],
     }
     manifest.update(details)
+    _prepare_output_directory(output)
+    if format_name == "pdf":
+        _render_pdf_pages(source, output, manifest["needs_visual_pages"])
     _write_outputs(output, content, source_map, manifest)
     return manifest
 
