@@ -51,6 +51,10 @@ def _validate_managed_file(path: Path) -> None:
         raise ExtractionError(f"managed 输出必须是普通文件：{path}")
 
 
+def _is_within(path: Path, directory: Path) -> bool:
+    return path == directory or directory in path.parents
+
+
 def _validate_output_paths(out_dir: Path) -> None:
     if out_dir.is_symlink():
         raise ExtractionError(f"拒绝使用符号链接作为输出目录：{out_dir}")
@@ -605,13 +609,20 @@ def extract_document(input_path: str | Path, out_dir: str | Path) -> dict[str, A
             f"不支持的输入格式：{extension or '无扩展名'}；仅支持 Markdown、DOCX 和 PDF"
         )
     try:
+        absolute_source = Path(os.path.abspath(source))
+        absolute_output = Path(os.path.abspath(output))
         resolved_source = source.resolve()
+        resolved_output = output.resolve()
         conflicting_outputs = {
             (output / name).resolve()
             for name in ("content.md", "source-map.json", "manifest.json")
         }
     except OSError as exc:
         raise ExtractionError(f"无法解析输入或输出路径：{exc}") from exc
+    if _is_within(absolute_source, absolute_output) or _is_within(
+        resolved_source, resolved_output
+    ):
+        raise ExtractionError("输入文件不能位于输出目录或其子目录中")
     if resolved_source in conflicting_outputs:
         raise ExtractionError("输出目录会覆盖输入文件，请选择其他输出目录")
     if output.exists() and not output.is_dir():

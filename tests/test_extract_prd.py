@@ -194,6 +194,61 @@ class ExtractPrdTests(unittest.TestCase):
         with self.assertRaisesRegex(module.ExtractionError, "不支持"):
             module.extract_document(unsupported, self.root / "out")
 
+    def test_input_inside_output_tree_is_rejected_without_modification(self):
+        module = load_extractor()
+
+        for case_name, relative_source in (
+            ("direct", Path("source.md")),
+            ("deep", Path("nested/deeper/source.md")),
+        ):
+            with self.subTest(case_name=case_name):
+                out = self.root / case_name / "out"
+                source = out / relative_source
+                source.parent.mkdir(parents=True)
+                source.write_text("# 输入保持只读\n", encoding="utf-8")
+                before_bytes = source.read_bytes()
+                before_hash = hashlib.sha256(before_bytes).hexdigest()
+                before_inode = source.stat().st_ino
+
+                with self.assertRaisesRegex(
+                    module.ExtractionError, "输入文件不能位于输出目录"
+                ):
+                    module.extract_document(source, out)
+
+                self.assertEqual(source.read_bytes(), before_bytes)
+                self.assertEqual(
+                    hashlib.sha256(source.read_bytes()).hexdigest(), before_hash
+                )
+                self.assertEqual(source.stat().st_ino, before_inode)
+
+        symlink_case = self.root / "symlink-case"
+        out = symlink_case / "out"
+        internal_source = out / "source.md"
+        internal_source.parent.mkdir(parents=True)
+        internal_source.write_text("# symlink 输入\n", encoding="utf-8")
+        alias = symlink_case / "source-alias.md"
+        alias.symlink_to(internal_source)
+        before_bytes = alias.read_bytes()
+        before_inode = alias.stat().st_ino
+        with self.assertRaisesRegex(
+            module.ExtractionError, "输入文件不能位于输出目录"
+        ):
+            module.extract_document(alias, out)
+        self.assertEqual(alias.read_bytes(), before_bytes)
+        self.assertEqual(alias.stat().st_ino, before_inode)
+
+        sibling_case = self.root / "sibling-case"
+        sibling_out = sibling_case / "out"
+        sibling_source = sibling_case / "out-peer" / "source.md"
+        sibling_source.parent.mkdir(parents=True)
+        sibling_source.write_text("# 合法并列输入\n", encoding="utf-8")
+        before_bytes = sibling_source.read_bytes()
+        before_inode = sibling_source.stat().st_ino
+        manifest = module.extract_document(sibling_source, sibling_out)
+        self.assertEqual(manifest["format"], "markdown")
+        self.assertEqual(sibling_source.read_bytes(), before_bytes)
+        self.assertEqual(sibling_source.stat().st_ino, before_inode)
+
     def test_managed_output_symlinks_are_rejected_before_writing(self):
         module = load_extractor()
         source = self.root / "sample.md"
