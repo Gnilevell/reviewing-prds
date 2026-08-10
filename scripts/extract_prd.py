@@ -614,7 +614,7 @@ def _extract_pdf(path: Path) -> tuple[str, list[dict[str, Any]], dict[str, Any]]
 def extract_document(input_path: str | Path, out_dir: str | Path) -> dict[str, Any]:
     """Extract *input_path* into content, source map, and manifest artifacts."""
     source = Path(input_path).expanduser()
-    output = Path(out_dir).expanduser()
+    output = Path(os.path.abspath(Path(out_dir).expanduser()))
     if not source.exists():
         raise ExtractionError(f"输入文件不存在：{source}")
     if not source.is_file():

@@ -429,6 +429,43 @@ class ExtractPrdTests(unittest.TestCase):
         self.assertEqual(list(self.root.glob(".out.staging-*")), [])
         self.assertEqual(list(self.root.glob(".out.backup-*")), [])
 
+    def test_relative_output_aliases_publish_from_sibling_staging(self):
+        module = load_extractor()
+        original_cwd = Path.cwd()
+
+        for case_name, output_argument in (
+            ("dot", "."),
+            ("parent", "nested/.."),
+        ):
+            with self.subTest(case_name=case_name):
+                case_root = self.root / case_name
+                working_dir = case_root / "workspace"
+                working_dir.mkdir(parents=True)
+                if case_name == "parent":
+                    (working_dir / "nested").mkdir()
+                source = case_root / "source.md"
+                source.write_text("# 相对输出目录\n正文\n", encoding="utf-8")
+                unrelated = working_dir / "unrelated.bin"
+                unrelated.write_bytes(b"keep-relative-output")
+
+                os.chdir(working_dir)
+                try:
+                    manifest = module.extract_document(source, output_argument)
+                finally:
+                    os.chdir(original_cwd)
+
+                self.assertEqual(manifest["format"], "markdown")
+                self.assertTrue((working_dir / "content.md").is_file())
+                json.loads((working_dir / "source-map.json").read_text())
+                json.loads((working_dir / "manifest.json").read_text())
+                self.assertEqual(unrelated.read_bytes(), b"keep-relative-output")
+                transaction_artifacts = [
+                    path.name
+                    for path in working_dir.iterdir()
+                    if ".staging-" in path.name or ".backup-" in path.name
+                ]
+                self.assertEqual(transaction_artifacts, [])
+
     def test_cli_success_writes_outputs(self):
         source = self.root / "sample.md"
         source.write_text("# 标题\n正文\n", encoding="utf-8")
