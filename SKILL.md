@@ -7,34 +7,35 @@ description: Use when users ask to review, audit, or evaluate a PRD, product req
 
 基于原文证据审核逻辑、风险、可实现性与可测试性。保持输入只读；把原文事实与审核推断分开。
 
-## 1. 确定输出目录
+## 1. 确定输入与版本目录
 
 单次审核只接受一个主 PRD 文件。用户提供多个 PRD 时，先停止并让用户选择当前文件，或要求逐份建立独立审核任务；不得循环写入同一审核目录，也不得暗中合并多个 PRD。参考附件只能作为当前主 PRD 的补充证据，不能作为第二个主 PRD 一并审核。
 
-从输入文件所在目录逐级向上查找，最近一个包含以下任一项的祖先视为产品工作区：`prd/`、`shaping/`、`prototype/`、`00-intake.md`、`01-product-shaping.md`。
+从输入文件所在目录逐级向上查找，最近一个包含以下任一项的祖先视为产品工作区：`prd/`、`shaping/`、`prototype/`、`00-intake.md`、`01-product-shaping.md`。先计算输入文件的 SHA-256，再定义目录：
 
-- 找到工作区：`REVIEW_DIR=<workspace>/review`
-- 未找到工作区：`REVIEW_DIR=<input-parent>/<input-stem>-review`
-- 令 `NORMALIZED=<REVIEW_DIR>/_normalized`
+- 找到工作区：`REVIEW_ROOT=<workspace>/review`
+- 未找到工作区：`REVIEW_ROOT=<input-parent>/<input-stem>-review`
+- 将 `input-stem` 中的路径分隔符、控制字符、空白和字母、数字、中文、`.`、`_`、`-` 之外的字符替换为 `-`，去掉开头的点和连字符；结果为空时使用 `prd`
+- `SOURCE_KEY=<安全化 input-stem>-<sha256 前 12 位>`
+- `SOURCE_DIR=<REVIEW_ROOT>/<SOURCE_KEY>`
+- `NORMALIZED=<SOURCE_DIR>/_normalized`
 
-只在 `REVIEW_DIR` 内创建审核产物。不得修改、覆盖、移动或格式化输入原文。
+只在 `SOURCE_DIR` 内创建规范化内容和审核产物。新版本的 SHA-256 不同，会自然进入新的 `SOURCE_DIR`；不得复用或覆盖旧版本目录。不得修改、覆盖、移动或格式化输入原文。
 
 ## 2. 提取并验证原文
 
-支持 Markdown（`.md`、`.markdown`）、DOCX、文本 PDF 和扫描 PDF。新审核只对选定的主 PRD 运行：
+支持 Markdown（`.md`、`.markdown`）、DOCX、文本 PDF 和扫描 PDF。若 `NORMALIZED/manifest.json` 不存在，只对选定的主 PRD 运行：
 
 ```bash
 python3 "<skill-dir>/scripts/extract_prd.py" "<INPUT>" --out "<NORMALIZED>"
 ```
 
-然后读取 `NORMALIZED/manifest.json`、`content.md` 和 `source-map.json`：
+若 manifest 已存在则复用，不先重跑提取器。读取 `NORMALIZED/manifest.json`、`content.md` 和 `source-map.json`，并在写任何报告前确认 `manifest.sha256` 与第 1 节计算的完整 SHA-256 完全一致；不一致时停止，不覆盖该 `SOURCE_DIR`。
 
 1. 提取失败、文件加密或格式不支持时停止，报告具体错误和重新提交要求。
 2. `needs_visual_pages` 非空时，用图像查看工具按页码逐页打开 `pages/page-NNN.png`；不得只依赖文本层或抽样查看。
 3. 把视觉页读到的内容与 `source-map.json` 的页码定位合并使用。
-4. 若任一视觉页的图片本身出现缺字方框、关键内容被裁切、严重模糊或其他不可读情况，立即停止内容审核。只在 `PRD-review.md` 报告可读性证据、受影响页码和重新提交未缺字且清晰可读文件的要求；不得补写通用 PRD 清单或推测原文。
-
-逐步续审不得先重跑提取器。先按第 5 节检查状态和哈希；校验通过后复用现有 `NORMALIZED` 内容。
+4. 若任一视觉页的图片本身出现缺字方框、关键内容被裁切、严重模糊或其他不可读情况，立即停止内容审核。用户显式选择模式时按第 3 节映射设置 `REVIEW_DIR`；未指定时使用 `direct` 目录。只在对应的 `REVIEW_DIR/PRD-review.md` 报告可读性证据、受影响页码和重新提交未缺字且清晰可读文件的要求；不得补写通用 PRD 清单或推测原文。
 
 ## 3. 选择审核范围与模式
 
@@ -42,6 +43,7 @@ python3 "<skill-dir>/scripts/extract_prd.py" "<INPUT>" --out "<NORMALIZED>"
 
 - 用户显式指定“直接报告”或“逐步审核”时，始终服从用户选择。
 - 未指定时，L1/L2 使用直接报告；L3/L4 使用逐步审核。
+- 模式选定后，直接报告令 `REVIEW_DIR=<SOURCE_DIR>/direct`；逐步审核令 `REVIEW_DIR=<SOURCE_DIR>/progressive`。同一版本共享父级 `NORMALIZED`，两个模式的报告不得互相读取或覆盖。
 - 只审核量规判为“必需”或“建议”且与原文范围有关的内容。“不适用”不是缺陷。
 - 不因产品属于平台、交易或企业场景，就自动要求原文范围外的治理、权限、埋点或上线能力。
 
@@ -61,16 +63,20 @@ python3 "<skill-dir>/scripts/extract_prd.py" "<INPUT>" --out "<NORMALIZED>"
 
 ### 直接报告
 
-一次性写入 `REVIEW_DIR/PRD-review.md`。包含结论、复杂度与范围、模块状态、全部证据化发现和待确认项。不要创建逐步审核计划或追加日志。
+只使用 `REVIEW_DIR=<SOURCE_DIR>/direct`。直接模式不得创建或读取 `_review-plan.md`、`_findings-log.md`；若该目录存在这两个文件，停止并报告目录污染，不把它们用于审核。
+
+- `REVIEW_DIR/PRD-review.md` 已存在且记录哈希与 `manifest.sha256` 一致：默认读取并返回现有报告，不覆盖。
+- 报告已存在但记录哈希不一致：默认停止并报告状态异常；只有用户显式要求重新审核时，才重新生成该模式的 `PRD-review.md`。
+- 报告不存在时，一次性写入；包含结论、复杂度与范围、模块状态、全部证据化发现和待确认项。
 
 ### 逐步审核
 
-在运行提取器或写入任何审核产物前，检查 `_review-plan.md`、`_findings-log.md`、`PRD-review.md` 的状态：
+只使用 `REVIEW_DIR=<SOURCE_DIR>/progressive`。在该目录内检查 `_review-plan.md`、`_findings-log.md`、`PRD-review.md` 的状态；不得读取 `direct` 目录判断逐步进度：
 
-- **首次审核**：三个文件均不存在。运行提取器后创建三份文件；`PRD-review.md` 只写整体总检，`_findings-log.md` 记录整体发现。然后停止，等待用户确认计划与第一个模块。
-- **续审**：三个文件均存在。先计算当前输入文件的 SHA-256，读取 `NORMALIZED/manifest.json` 和三份文件记录的原文哈希。仅当当前输入哈希、`manifest.sha256` 和三处记录哈希全部一致时继续；先完整读取 plan、log、report，再由计划状态确定当前模块，不凭对话记忆猜测进度。
+- **首次审核**：三个文件均不存在。创建三份文件；`PRD-review.md` 只写整体总检，`_findings-log.md` 记录整体发现。然后停止，等待用户确认计划与第一个模块。
+- **续审**：三个文件均存在。仅当第 1 节计算的输入哈希、`manifest.sha256` 和三处记录哈希全部一致时继续；先完整读取 plan、log、report，再由计划状态确定当前模块，不凭对话记忆猜测进度。
 - **状态不完整**：三个文件仅存在一部分，或缺少 `NORMALIZED/manifest.json`。立即停止，报告缺失文件；不得自动补建、覆盖或从残留内容猜测状态。
-- **版本变化**：任一哈希不一致。立即停止，要求把输入作为新版本建立独立审核任务；不得覆盖旧报告、旧日志或旧规范化结果。
+- **同版本状态异常**：任一记录哈希与输入哈希或 `manifest.sha256` 不一致。立即停止并报告状态损坏；不得覆盖报告、日志或规范化结果。真正的新版本应由新的 `SOURCE_KEY` 进入新的 `SOURCE_DIR`。
 
 续审时，计划中唯一“待确认”的模块是当前模块。用户确认后，每轮只审核该模块：把完整模块章节追加到 `PRD-review.md`，把新发现追加到 `_findings-log.md`，并把该模块状态更新为“已完成”。每轮只允许更新 `_review-plan.md` 的模块状态、计划状态和“当前停顿点”。
 
@@ -81,7 +87,7 @@ python3 "<skill-dir>/scripts/extract_prd.py" "<INPUT>" --out "<NORMALIZED>"
 
 ## 6. 交付前检查
 
-- 输入文件未变更，产物均位于规定的 `REVIEW_DIR`。
+- 输入文件未变更；所有内容均位于对应 `SOURCE_DIR`，规范化内容在 `_normalized`，模式产物在 `REVIEW_DIR`。
 - 所有视觉页已逐页读取，或已因不可读按规则停止。
 - 每条发现字段齐全、可回到原文证据；事实和 `[待确认]` 推断已分开。
 - L1/L2 没有被平台级清单误伤，严重度符合量规。
