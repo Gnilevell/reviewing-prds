@@ -1,0 +1,4 @@
+interface:
+  display_name: "PRD 评估"
+  short_description: "基于原文证据检查 PRD 的逻辑、风险、可实现性与可测试性"
+  default_prompt: "Use $reviewing-prds to review this PRD and return evidence-backed findings."

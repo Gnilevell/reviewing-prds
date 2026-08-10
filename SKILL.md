@@ -1,85 +1,80 @@
 ---
 name: reviewing-prds
-description: [TODO: Complete and informative explanation of what the skill does and when to use it. Include WHEN to use this skill - specific scenarios, file types, or tasks that trigger it.]
+description: Use when users ask to review, audit, evaluate、检查、评估或评审 PRD、产品需求文档、需求规格、功能方案或验收标准。
 ---
 
-# Reviewing Prds
+# Reviewing PRDs
 
-## Overview
+基于原文证据审核逻辑、风险、可实现性与可测试性。保持输入只读；把原文事实与审核推断分开。
 
-[TODO: 1-2 sentences explaining what this skill enables]
+## 1. 确定输出目录
 
-## Structuring This Skill
+从输入文件所在目录逐级向上查找，最近一个包含以下任一项的祖先视为产品工作区：`prd/`、`shaping/`、`prototype/`、`00-intake.md`、`01-product-shaping.md`。
 
-[TODO: Choose the structure that best fits this skill's purpose. Common patterns:
+- 找到工作区：`REVIEW_DIR=<workspace>/review`
+- 未找到工作区：`REVIEW_DIR=<input-parent>/<input-stem>-review`
+- 令 `NORMALIZED=<REVIEW_DIR>/normalized`
 
-**1. Workflow-Based** (best for sequential processes)
-- Works well when there are clear step-by-step procedures
-- Example: DOCX skill with "Workflow Decision Tree" -> "Reading" -> "Creating" -> "Editing"
-- Structure: ## Overview -> ## Workflow Decision Tree -> ## Step 1 -> ## Step 2...
+只在 `REVIEW_DIR` 内创建审核产物。不得修改、覆盖、移动或格式化输入原文。
 
-**2. Task-Based** (best for tool collections)
-- Works well when the skill offers different operations/capabilities
-- Example: PDF skill with "Quick Start" -> "Merge PDFs" -> "Split PDFs" -> "Extract Text"
-- Structure: ## Overview -> ## Quick Start -> ## Task Category 1 -> ## Task Category 2...
+## 2. 提取并验证原文
 
-**3. Reference/Guidelines** (best for standards or specifications)
-- Works well for brand guidelines, coding standards, or requirements
-- Example: Brand styling with "Brand Guidelines" -> "Colors" -> "Typography" -> "Features"
-- Structure: ## Overview -> ## Guidelines -> ## Specifications -> ## Usage...
+支持 Markdown（`.md`、`.markdown`）、DOCX、文本 PDF 和扫描 PDF。对每个输入先运行：
 
-**4. Capabilities-Based** (best for integrated systems)
-- Works well when the skill provides multiple interrelated features
-- Example: Product Management with "Core Capabilities" -> numbered capability list
-- Structure: ## Overview -> ## Core Capabilities -> ### 1. Feature -> ### 2. Feature...
+```bash
+python3 "<skill-dir>/scripts/extract_prd.py" "<INPUT>" --out "<NORMALIZED>"
+```
 
-Patterns can be mixed and matched as needed. Most skills combine patterns (e.g., start with task-based, add workflow for complex operations).
+然后读取 `NORMALIZED/manifest.json`、`content.md` 和 `source-map.json`：
 
-Delete this entire "Structuring This Skill" section when done - it's just guidance.]
+1. 提取失败、文件加密或格式不支持时停止，报告具体错误和重新提交要求。
+2. `needs_visual_pages` 非空时，用图像查看工具按页码逐页打开 `pages/page-NNN.png`；不得只依赖文本层或抽样查看。
+3. 把视觉页读到的内容与 `source-map.json` 的页码定位合并使用。
+4. 若任一视觉页的图片本身出现缺字方框、关键内容被裁切、严重模糊或其他不可读情况，立即停止内容审核。只在 `PRD-review.md` 报告可读性证据、受影响页码和重新提交未缺字且清晰可读文件的要求；不得补写通用 PRD 清单或推测原文。
 
-## [TODO: Replace with the first main section based on chosen structure]
+## 3. 选择审核范围与模式
 
-[TODO: Add content here. See examples in existing skills:
-- Code samples for technical skills
-- Decision trees for complex workflows
-- Concrete examples with realistic user requests
-- References to scripts/templates/references as needed]
+读取 [评估量规](references/evaluation-rubric.md)，据此判定 L1–L4、适用模块、跨模块检查和严重度。
 
-## Resources (optional)
+- 用户显式指定“直接报告”或“逐步审核”时，始终服从用户选择。
+- 未指定时，L1/L2 使用直接报告；L3/L4 使用逐步审核。
+- 只审核量规判为“必需”或“建议”且与原文范围有关的内容。“不适用”不是缺陷。
+- 不因产品属于平台、交易或企业场景，就自动要求原文范围外的治理、权限、埋点或上线能力。
 
-Create only the resource directories this skill actually needs. Delete this section if no resources are required.
+## 4. 记录证据
 
-### scripts/
-Executable code (Python/Bash/etc.) that can be run directly to perform specific operations.
+每条发现必须包含：ID、严重度、模块、问题类型、来源定位、原文/全文未见、判断、影响角色、建议、建议文本、确认状态。使用 `source-map.json` 的块 ID、标题路径、段落、表格单元格、行号或页码定位。
 
-**Examples from other skills:**
-- PDF skill: `fill_fillable_fields.py`, `extract_form_field_info.py` - utilities for PDF manipulation
-- DOCX skill: `document.py`, `utilities.py` - Python modules for document processing
+- 直接矛盾、明确缺失和已写规则属于事实判断。
+- 原文未给出的业务范围、风险或行业惯例属于推断；在“判断”开头标记 `[待确认]`。
+- 行业惯例不能写成原文事实，不能仅凭惯例给出“阻断”或“高”。
+- 原文没有对应信息时写“全文未见”，不得伪造引文或位置。
+- 不输出百分制、总分或伪精确评分。
 
-**Appropriate for:** Python scripts, shell scripts, or any executable code that performs automation, data processing, or specific operations.
+## 5. 写入审核结果
 
-**Note:** Scripts may be executed without loading into context, but can still be read by Codex for patching or environment adjustments.
+写报告前读取 [报告模板](references/report-templates.md)；准备中文结论和建议文本时读取 [审核写作风格](references/review-writing-style.md)。
 
-### references/
-Documentation and reference material intended to be loaded into context to inform Codex's process and thinking.
+### 直接报告
 
-**Examples from other skills:**
-- Product management: `communication.md`, `context_building.md` - detailed workflow guides
-- BigQuery: API reference documentation and query examples
-- Finance: Schema documentation, company policies
+一次性写入 `REVIEW_DIR/PRD-review.md`。包含结论、复杂度与范围、模块状态、全部证据化发现和待确认项。不要创建逐步审核计划或追加日志。
 
-**Appropriate for:** In-depth documentation, API references, database schemas, comprehensive guides, or any detailed information that Codex should reference while working.
+### 逐步审核
 
-### assets/
-Files not intended to be loaded into context, but rather used within the output Codex produces.
+1. 先创建 `_review-plan.md`。
+2. 创建 `PRD-review.md`，只写整体总检：复杂度、范围、跨模块矛盾、阻断项及审核顺序。
+3. 创建 `_findings-log.md`，记录整体总检发现。
+4. 停止并等待用户确认计划与第一个模块。
+5. 每次确认后只审核一个模块：把该模块完整章节追加到 `PRD-review.md` 末尾，并把新发现追加到 `_findings-log.md`。只更新 `_review-plan.md` 的状态字段。
+6. 每个模块追加后立即停顿，说明新增发现和待确认问题，等待下一次确认。
 
-**Examples from other skills:**
-- Brand styling: PowerPoint template files (.pptx), logo files
-- Frontend builder: HTML/React boilerplate project directories
-- Typography: Font files (.ttf, .woff2)
+不得重写、重排或顺手润色已经确认的模块。用户要求修改前文时，只改其明确指定的小节，并在日志中记录状态变化。
 
-**Appropriate for:** Templates, boilerplate code, document templates, images, icons, fonts, or any files meant to be copied or used in the final output.
+## 6. 交付前检查
 
----
-
-**Not every skill requires all three types of resources.**
+- 输入文件未变更，产物均位于规定的 `REVIEW_DIR`。
+- 所有视觉页已逐页读取，或已因不可读按规则停止。
+- 每条发现字段齐全、可回到原文证据；事实和 `[待确认]` 推断已分开。
+- L1/L2 没有被平台级清单误伤，严重度符合量规。
+- 逐步模式没有跨模块追加或重写已确认内容。
+- 语言直接、具体、短句，没有宣传式开场、通用积极结论或风格分数。
