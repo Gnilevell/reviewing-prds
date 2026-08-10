@@ -6,10 +6,12 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
@@ -95,6 +97,108 @@ def _prepare_output_directory(out_dir: Path) -> None:
             path.unlink()
     except OSError as exc:
         raise ExtractionError(f"无法清理旧视觉页：{exc}") from exc
+
+
+def _cleanup_private_directory(path: Path) -> None:
+    try:
+        if path.exists():
+            shutil.rmtree(path)
+    except OSError:
+        pass
+
+
+def _validate_complete_output(out_dir: Path, visual_pages: Sequence[int]) -> None:
+    _validate_output_paths(out_dir)
+    for name in _MANAGED_OUTPUT_NAMES:
+        path = out_dir / name
+        if not path.is_file():
+            raise ExtractionError(f"staging 缺少完整 managed 输出：{path}")
+    try:
+        (out_dir / "content.md").read_text(encoding="utf-8")
+        json.loads((out_dir / "source-map.json").read_text(encoding="utf-8"))
+        json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise ExtractionError(f"staging 输出验证失败：{exc}") from exc
+    for page_number in visual_pages:
+        page_path = out_dir / "pages" / f"page-{page_number:03d}.png"
+        _validate_managed_file(page_path)
+        if not page_path.is_file():
+            raise ExtractionError(f"staging 缺少视觉页：{page_path}")
+
+
+def _unused_sibling_path(parent: Path, prefix: str) -> Path:
+    try:
+        placeholder = Path(tempfile.mkdtemp(prefix=prefix, dir=parent))
+        placeholder.rmdir()
+    except OSError as exc:
+        raise ExtractionError(f"无法创建同目录事务路径：{exc}") from exc
+    return placeholder
+
+
+def _replace_output_transactionally(staging: Path, out_dir: Path) -> None:
+    backup: Path | None = None
+    if out_dir.exists():
+        backup = _unused_sibling_path(out_dir.parent, f".{out_dir.name}.backup-")
+        try:
+            os.replace(out_dir, backup)
+        except OSError as exc:
+            raise ExtractionError(f"无法准备输出目录切换：{exc}") from exc
+
+    try:
+        os.replace(staging, out_dir)
+    except OSError as switch_error:
+        if backup is not None:
+            try:
+                os.replace(backup, out_dir)
+            except OSError as restore_error:
+                raise ExtractionError(
+                    f"输出目录切换失败，且旧输出恢复失败：{restore_error}"
+                ) from switch_error
+            raise ExtractionError(
+                f"输出目录切换失败，已恢复旧输出：{switch_error}"
+            ) from switch_error
+        raise ExtractionError(f"输出目录切换失败：{switch_error}") from switch_error
+
+    if backup is not None:
+        _cleanup_private_directory(backup)
+
+
+def _publish_outputs_transactionally(
+    source: Path,
+    out_dir: Path,
+    content: str,
+    source_map: list[dict[str, Any]],
+    manifest: dict[str, Any],
+) -> None:
+    _validate_output_paths(out_dir)
+    try:
+        out_dir.parent.mkdir(parents=True, exist_ok=True)
+        staging = Path(
+            tempfile.mkdtemp(
+                prefix=f".{out_dir.name}.staging-",
+                dir=out_dir.parent,
+            )
+        )
+    except OSError as exc:
+        raise ExtractionError(f"无法创建同目录 staging：{exc}") from exc
+
+    try:
+        if out_dir.exists():
+            shutil.copytree(out_dir, staging, dirs_exist_ok=True, symlinks=True)
+        _prepare_output_directory(staging)
+        visual_pages = manifest["needs_visual_pages"]
+        if manifest["format"] == "pdf":
+            _render_pdf_pages(source, staging, visual_pages)
+        _write_outputs(staging, content, source_map, manifest)
+        _validate_complete_output(staging, visual_pages)
+        _validate_output_paths(out_dir)
+        _replace_output_transactionally(staging, out_dir)
+    except ExtractionError:
+        _cleanup_private_directory(staging)
+        raise
+    except (OSError, shutil.Error) as exc:
+        _cleanup_private_directory(staging)
+        raise ExtractionError(f"事务性生成输出失败：{exc}") from exc
 
 
 def _write_outputs(
@@ -534,10 +638,7 @@ def extract_document(input_path: str | Path, out_dir: str | Path) -> dict[str, A
         "needs_visual_pages": [],
     }
     manifest.update(details)
-    _prepare_output_directory(output)
-    if format_name == "pdf":
-        _render_pdf_pages(source, output, manifest["needs_visual_pages"])
-    _write_outputs(output, content, source_map, manifest)
+    _publish_outputs_transactionally(source, output, content, source_map, manifest)
     return manifest
 
 

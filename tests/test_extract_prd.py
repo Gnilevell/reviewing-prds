@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -148,12 +149,22 @@ class ExtractPrdTests(unittest.TestCase):
         pdf.save()
 
         out = self.root / "out"
-        with mock.patch.object(module, "_render_pdf_pages") as render_pages:
+        render_directories = []
+
+        def render_pages(source_path, render_dir, pages):
+            render_directories.append(render_dir)
+            page_dir = render_dir / "pages"
+            page_dir.mkdir(parents=True, exist_ok=True)
+            (page_dir / "page-001.png").write_bytes(b"rendered")
+
+        with mock.patch.object(module, "_render_pdf_pages", side_effect=render_pages):
             manifest = module.extract_document(source, out)
 
         visual_path = "pages/page-001.png"
         self.assertEqual(manifest["needs_visual_pages"], [1])
-        render_pages.assert_called_once_with(source, out, [1])
+        self.assertEqual(len(render_directories), 1)
+        self.assertNotEqual(render_directories[0], out)
+        self.assertEqual(render_directories[0].parent, out.parent)
         self.assertIn(visual_path, (out / "content.md").read_text())
         mapping = json.loads((out / "source-map.json").read_text())
         self.assertEqual(mapping[0]["location"]["visual_path"], visual_path)
@@ -258,6 +269,87 @@ class ExtractPrdTests(unittest.TestCase):
         self.assertFalse((pages / "page-999.png").exists())
         self.assertEqual((pages / "notes.png").read_bytes(), b"keep")
         self.assertEqual((pages / "page-other.png").read_bytes(), b"keep")
+
+    def test_failed_reextract_preserves_complete_previous_output(self):
+        module = load_extractor()
+        source = self.root / "scan.pdf"
+        pdf = canvas.Canvas(str(source), pagesize=A4)
+        pdf.rect(72, 700, 300, 80, fill=1)
+        pdf.showPage()
+        pdf.save()
+
+        out = self.root / "out"
+        pages = out / "pages"
+        pages.mkdir(parents=True)
+        (out / "content.md").write_bytes(b"old-content")
+        (out / "source-map.json").write_bytes(b'{"old": "map"}')
+        (out / "manifest.json").write_bytes(b'{"old": "manifest"}')
+        (pages / "page-001.png").write_bytes(b"old-visual-page")
+        (pages / "notes.png").write_bytes(b"unrelated-page-file")
+        (out / "unrelated.bin").write_bytes(b"unrelated-root-file")
+        before = {
+            path.relative_to(out): path.read_bytes()
+            for path in out.rglob("*")
+            if path.is_file()
+        }
+
+        write_directories = []
+
+        def fail_after_visual_page(staging, content, source_map, manifest):
+            write_directories.append(staging)
+            self.assertTrue((staging / "pages/page-001.png").is_file())
+            raise module.ExtractionError("模拟 managed 输出写入失败")
+
+        with mock.patch.object(
+            module, "_write_outputs", side_effect=fail_after_visual_page
+        ):
+            with self.assertRaisesRegex(module.ExtractionError, "模拟"):
+                module.extract_document(source, out)
+
+        after = {
+            path.relative_to(out): path.read_bytes()
+            for path in out.rglob("*")
+            if path.is_file()
+        }
+        self.assertEqual(after, before)
+        self.assertNotEqual(write_directories, [out])
+
+    def test_failed_directory_switch_restores_previous_output(self):
+        module = load_extractor()
+        source = self.root / "sample.md"
+        source.write_text("# 新内容\n", encoding="utf-8")
+        out = self.root / "out"
+        out.mkdir()
+        (out / "content.md").write_bytes(b"old-content")
+        (out / "source-map.json").write_bytes(b"old-map")
+        (out / "manifest.json").write_bytes(b"old-manifest")
+        (out / "unrelated.bin").write_bytes(b"keep")
+        before = {
+            path.relative_to(out): path.read_bytes()
+            for path in out.rglob("*")
+            if path.is_file()
+        }
+        real_replace = os.replace
+
+        def fail_staging_switch(source_path, destination_path):
+            source_path = Path(source_path)
+            destination_path = Path(destination_path)
+            if destination_path == out and ".staging-" in source_path.name:
+                raise OSError("模拟目录切换失败")
+            return real_replace(source_path, destination_path)
+
+        with mock.patch("os.replace", side_effect=fail_staging_switch):
+            with self.assertRaisesRegex(module.ExtractionError, "切换"):
+                module.extract_document(source, out)
+
+        after = {
+            path.relative_to(out): path.read_bytes()
+            for path in out.rglob("*")
+            if path.is_file()
+        }
+        self.assertEqual(after, before)
+        self.assertEqual(list(self.root.glob(".out.staging-*")), [])
+        self.assertEqual(list(self.root.glob(".out.backup-*")), [])
 
     def test_cli_success_writes_outputs(self):
         source = self.root / "sample.md"
