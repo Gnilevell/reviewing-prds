@@ -13,7 +13,7 @@ description: Use when users ask to review, audit, evaluate、检查、评估或�
 
 - 找到工作区：`REVIEW_DIR=<workspace>/review`
 - 未找到工作区：`REVIEW_DIR=<input-parent>/<input-stem>-review`
-- 令 `NORMALIZED=<REVIEW_DIR>/normalized`
+- 令 `NORMALIZED=<REVIEW_DIR>/_normalized`
 
 只在 `REVIEW_DIR` 内创建审核产物。不得修改、覆盖、移动或格式化输入原文。
 
