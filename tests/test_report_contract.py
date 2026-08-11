@@ -240,6 +240,7 @@ MODULE_VALUE_PATTERN = re.compile(
 )
 JUDGMENT_PREFIXES = ("事实｜", "[待确认] 推断｜")
 AMENDMENT_BASIS_PREFIXES = ("用户明确要求｜", "证据｜")
+ACTIVE_FINDING_STATUSES = {"已确认", "待确认"}
 
 
 def valid_revision_value(field: str, value: str) -> bool:
@@ -262,10 +263,21 @@ def valid_amendment_audit(event: dict[str, str]) -> bool:
     effective_round = event.get("生效轮次", "")
     if not basis.strip() or not effective_round.strip():
         return False
-    return any(
-        basis.startswith(prefix) and bool(basis[len(prefix) :].strip())
-        for prefix in AMENDMENT_BASIS_PREFIXES
+    matching_prefix = next(
+        (
+            prefix
+            for prefix in AMENDMENT_BASIS_PREFIXES
+            if basis.startswith(prefix) and bool(basis[len(prefix) :].strip())
+        ),
+        None,
     )
+    if matching_prefix is None:
+        return False
+    if event.get("变更字段") in {"来源定位", "原文/全文未见"}:
+        return matching_prefix == "证据｜"
+    if event.get("变更字段") == "确认状态" and event.get("变更后") == "不采纳":
+        return matching_prefix == "用户明确要求｜"
+    return True
 
 
 def fold_findings(
@@ -292,6 +304,49 @@ def fold_findings(
             raise ValueError("invalid amendment value")
         effective[finding_id][field] = after
     return effective
+
+
+def summarize_effective_findings(
+    effective: dict[str, dict[str, str]],
+    *,
+    cannot_evaluate: bool = False,
+) -> dict[str, object]:
+    findings_for_summary = tuple(
+        finding
+        for finding in effective.values()
+        if finding.get("确认状态") in ACTIVE_FINDING_STATUSES
+    )
+    severities = tuple(finding["严重度"] for finding in findings_for_summary)
+    pending_count = sum(
+        finding.get("确认状态") == "待确认"
+        or finding.get("判断", "").startswith("[待确认]")
+        for finding in findings_for_summary
+    )
+    risk_counts = {
+        severity: severities.count(severity)
+        for severity in ("阻断", "高", "中", "低")
+    }
+    module_counts: dict[str, int] = {}
+    for finding in findings_for_summary:
+        module = finding["模块"]
+        module_counts[module] = module_counts.get(module, 0) + 1
+    disposition_counts = {
+        status: sum(
+            finding.get("确认状态") == status for finding in effective.values()
+        )
+        for status in ("已解决", "不采纳")
+    }
+    return {
+        "decision": derive_decision(
+            cannot_evaluate=cannot_evaluate,
+            severities=severities,
+            pending_count=pending_count,
+        ),
+        "risk_counts": risk_counts,
+        "pending_count": pending_count,
+        "module_counts": module_counts,
+        "disposition_counts": disposition_counts,
+    }
 
 
 class ReportContractTests(unittest.TestCase):
@@ -441,7 +496,7 @@ class ReportContractTests(unittest.TestCase):
         assert_ordered(self, direct, tuple(headings))
         self.assertIn("| 阻断 | 高 | 中 | 低 | 待确认 |", direct)
         self.assertNotIn("| 严重度 | 数量 |", direct)
-        self.assertIn("| 模块 | 适用性 | 状态 | 问题数 | 结论 |", direct)
+        self.assertIn("| 模块 | 适用性 | 状态 | 活动问题数 | 结论 |", direct)
 
     def test_direct_report_keeps_metadata_in_audit_appendix(self) -> None:
         direct = section(
@@ -486,10 +541,10 @@ class ReportContractTests(unittest.TestCase):
         self.assertIn("| <X1-X6 中的适用跨模块维度> |", report)
 
         tracking_rule = (
-            "每条发现按“跟踪信息”的模块只计入对应 M 行或 X 行，不重复计数。"
+            "每条活动发现按“跟踪信息”的模块只计入对应 M 行或 X 行，不重复计数。"
         )
         pending_summary_rule = (
-            "待确认事项汇总判断含 [待确认] 或确认状态为“待确认”的发现，"
+            "待确认事项只汇总活动发现中判断含 [待确认] 或确认状态为“待确认”的发现，"
             "按 F-ID 去重列出。"
         )
         for rule in (tracking_rule, pending_summary_rule):
@@ -535,7 +590,7 @@ class ReportContractTests(unittest.TestCase):
             report,
         )
         pending_count_rule = (
-            "待确认统计判断含 [待确认] 或确认状态为“待确认”的发现；"
+            "待确认统计仅统计活动发现中判断含 [待确认] 或确认状态为“待确认”的发现；"
             "可与严重度重叠，不参与严重度合计。"
         )
         self.assertIn(f"> 注：{pending_count_rule}", report)
@@ -546,13 +601,18 @@ class ReportContractTests(unittest.TestCase):
         )
         self.assertIn(decision_semantics, self.skill)
         self.assertIn(decision_semantics, self.writing_style)
+        self.assertIn(
+            "优先项是否保留全部活动阻断且没有用中、低风险凑数",
+            self.writing_style,
+        )
 
         priority_rules = (
-            "列出全部阻断项",
+            "列出全部活动阻断项",
+            "全部活动阻断项同样按影响范围、依赖阻塞程度和处理紧迫度排列",
             "影响范围→依赖阻塞程度→处理紧迫度",
-            "符合优先范围（阻断+高）的发现不足 3 项时不凑数",
+            "符合优先范围（活动阻断+活动高）的发现不足 3 项时不凑数",
             "不补中、低风险",
-            "不得隐藏任何阻断项",
+            "不得隐藏任何活动阻断项",
         )
         for rule in priority_rules:
             with self.subTest(priority_rule=rule):
@@ -570,15 +630,15 @@ class ReportContractTests(unittest.TestCase):
     def test_shared_decision_table_covers_every_branch_in_priority_order(self) -> None:
         decision_table_lines = (
             "| 1 | 必要证据不可读，或必要输入缺失导致整体无法判断 | 无法评估 | 无法评估 |",
-            "| 2 | 至少存在 1 个阻断发现 | 暂不进入 | 阻断 |",
-            "| 3 | 至少存在 1 个高风险发现，或待确认数大于 0 | 有条件进入 | 需关注 |",
-            "| 4 | 不满足以上条件，但至少存在 1 个中或低风险发现 | 可进入下一阶段 | 需关注 |",
-            "| 5 | 完全没有有效发现 | 可进入下一阶段 | 健康 |",
+            "| 2 | 至少存在 1 个活动阻断发现 | 暂不进入 | 阻断 |",
+            "| 3 | 至少存在 1 个活动高风险发现，或活动待确认数大于 0 | 有条件进入 | 需关注 |",
+            "| 4 | 不满足以上条件，但至少存在 1 个活动中或低风险发现 | 可进入下一阶段 | 需关注 |",
+            "| 5 | 完全没有活动发现 | 可进入下一阶段 | 健康 |",
         )
         shared_rules = (
             "按表格从上到下取首个命中分支",
-            "阻断优先于高风险和待确认",
-            "direct 报告和 progressive 初始化及每轮更新都从全量有效发现重算",
+            "活动阻断优先于活动高风险和活动待确认",
+            "direct 报告和 progressive 初始化及每轮更新都按同一活动集口径重算",
         )
         for target_name, target in (("rubric", self.rubric), ("skill", self.skill)):
             for line in decision_table_lines:
@@ -796,12 +856,12 @@ class ReportContractTests(unittest.TestCase):
             "## 3. 模块追加",
         )
         shared_priority_clauses = (
-            "“优先处理”列出全部阻断发现",
-            "高风险发现按“影响范围→依赖阻塞程度→处理紧迫度”排序",
+            "“优先处理”列出全部活动阻断发现",
+            "活动高风险发现按“影响范围→依赖阻塞程度→处理紧迫度”排序",
             "补到至少 3 项",
             "不足 3 项时不凑数",
             "不补中、低风险",
-            "阻断项都不得因条目限制被隐藏",
+            "活动阻断项都不得因条目限制被隐藏",
         )
         for target_name, target in (
             ("progressive rules", progressive_rules),
@@ -879,17 +939,19 @@ class ReportContractTests(unittest.TestCase):
             "从头读取完整 `_findings-log.md`",
             "不得用本轮增量或对话记忆代替全量重算",
             "| 核对项 | 从 `_findings-log.md` 全量重算 | 必须一致的报告位置 |",
-            "| 严重度计数 | 每个 F-ID 只计一次，按有效严重度统计阻断、高、中、低 "
+            "| 活动严重度计数 | 每个活动 F-ID 只计一次，按有效严重度统计阻断、高、中、低 "
             "| 决策摘要风险计数 |",
-            "| 待确认计数 | 有效判断含 `[待确认]` 或有效确认状态为“待确认”的发现数 "
+            "| 活动待确认计数 | 活动发现中有效判断含 `[待确认]` 或有效确认状态为“待确认”的发现数 "
             "| 决策摘要待确认计数 |",
-            "| 优先项 | 全部阻断；高风险按影响范围→依赖阻塞程度→处理紧迫度"
+            "| 优先项 | 全部活动阻断；活动高风险按影响范围→依赖阻塞程度→处理紧迫度"
             "补到至少 3 项 | 决策摘要优先处理 |",
-            "| M1-M8 模块发现数 | 每个 F-ID 只计一次，按有效 M1-M8 模块归组 "
-            "| 模块概览对应 M 行的问题数；正文与修订记录可追溯该有效归组 |",
-            "| X1-X6 跨模块发现数 | 每个 F-ID 只计一次，按有效 X1-X6 维度归组 "
-            "| 模块概览对应 X 行的问题数；正文与修订记录可追溯该有效归组 |",
-            "| 当前决策与整体状态 | 用全部有效发现和不可评估条件执行第 4 节确定决策表 "
+            "| M1-M8 活动问题数 | 每个活动 F-ID 只计一次，按有效 M1-M8 模块归组 "
+            "| 模块概览对应 M 行的活动问题数；正文与修订记录可追溯该有效归组 |",
+            "| X1-X6 活动问题数 | 每个活动 F-ID 只计一次，按有效 X1-X6 维度归组 "
+            "| 模块概览对应 X 行的活动问题数；正文与修订记录可追溯该有效归组 |",
+            "| 处置统计 | 全部有效发现中确认状态为“已解决”或“不采纳”的 F-ID 数 "
+            "| 决策摘要已解决数与不采纳数 |",
+            "| 当前决策与整体状态 | 用活动发现和不可评估条件执行第 4 节确定决策表 "
             "| 决策摘要当前决策与整体状态 |",
             "任一数值、优先项或模块归组不一致时立即停止并报告漂移",
             "不得继续写下一轮",
@@ -904,12 +966,12 @@ class ReportContractTests(unittest.TestCase):
             "## 3. 模块追加",
         )
         split_mapping_rules = (
-            "没有模块修订事件时，M1-M8 与 X1-X6 发现数匹配正文 tracking 模块和模块概览",
+            "没有模块或确认状态修订事件时，M1-M8 与 X1-X6 活动问题数匹配正文 tracking 模块和模块概览",
             "初始化阶段发现的 X1-X6 写入“整体问题”区",
             "后续轮次新增的 X1-X6 随发现轮次写入当前模块的“详细问题”",
             "其“跟踪信息”的模块填写 X#",
-            "存在模块修订事件时，旧正文 tracking 保持不变",
-            "模块概览按有效模块归组",
+            "存在模块或确认状态修订事件时，旧正文 tracking 保持不变",
+            "模块概览按有效活动模块归组",
             "主报告修订记录解释旧值与新值",
         )
         for target_name, target in (
@@ -955,7 +1017,7 @@ class ReportContractTests(unittest.TestCase):
                 f"\n## 决策摘要\n\n{round_name}\n\n"
                 f"**当前停顿点**：{current_stop}\n\n"
                 "## 优先处理\n\n无\n\n"
-                f"## 模块概览\n\n| 维度 | 问题数 |\n| --- | --- |\n"
+                f"## 模块概览\n\n| 维度 | 活动问题数 |\n| --- | --- |\n"
                 f"| X1-X6 | {x_count} |\n"
             )
             start = text.index(start_marker) + len(start_marker)
@@ -1109,7 +1171,7 @@ class ReportContractTests(unittest.TestCase):
             "变更前必须等于当时有效值",
             "变更后必须非空",
             "任一校验失败时停止且不写文件",
-            "所有计数、优先项、模块归组、待确认和决策都使用归并后的有效值",
+            "先确定每条有效发现的确认状态，再过滤活动集，最后计算风险、优先项、模块、待确认和决策",
             "先追加 `_findings-log.md` 修订事件",
             "再经 append marker 追加一个 `## 修订记录 A-<连续编号>` 主报告块",
             "不推进当前模块，不更改 plan 当前停顿点",
@@ -1354,6 +1416,230 @@ class ReportContractTests(unittest.TestCase):
                 self.assertIn(rule, progressive_rules)
             with self.subTest(template_rule=rule):
                 self.assertIn(rule, findings_log)
+
+    def test_evidence_amendments_require_verified_source_evidence(self) -> None:
+        initial = {
+            "F-001": {
+                "严重度": "高",
+                "模块": "X2｜角色—权限一致性",
+                "来源定位": "B-007；第 2 页",
+                "原文/全文未见": "管理员可以删除已发布记录。",
+                "判断": "事实｜权限规则允许管理员删除已发布记录。",
+                "确认状态": "已确认",
+            }
+        }
+        user_requested_evidence_changes = (
+            ("来源定位", "B-012；第 3 页"),
+            ("原文/全文未见", "管理员不能删除已发布记录。"),
+        )
+        for field, after in user_requested_evidence_changes:
+            event = {
+                "ID": "A-001",
+                "事件类型": "修订",
+                "关联 F-ID": "F-001",
+                "变更字段": field,
+                "变更前": initial["F-001"][field],
+                "变更后": after,
+                "依据": "用户明确要求｜把证据改成用户刚提供的内容。",
+                "生效轮次": "当前停顿点：等待审核 M3",
+            }
+            with self.subTest(reject_user_evidence_change=field):
+                with self.assertRaises(ValueError):
+                    fold_findings(initial, [event])
+
+        verified_event = {
+            "ID": "A-001",
+            "事件类型": "修订",
+            "关联 F-ID": "F-001",
+            "变更字段": "来源定位",
+            "变更前": "B-007；第 2 页",
+            "变更后": "B-012；第 3 页",
+            "依据": (
+                "证据｜已复核 _normalized/content.md 的 B-012、"
+                "_normalized/source-map.json 与第 3 页；"
+                "短引文“管理员不能删除已发布记录”。"
+            ),
+            "生效轮次": "当前停顿点：等待审核 M3",
+        }
+        effective = fold_findings(initial, [verified_event])
+        self.assertEqual(effective["F-001"]["来源定位"], "B-012；第 3 页")
+
+        progressive_rules = section(
+            self.skill,
+            "### 逐步审核",
+            "## 6. 交付前检查",
+        )
+        findings_log = section(
+            self.templates,
+            "## 4. Findings Log：`_findings-log.md`",
+            "## 不可读视觉证据的停止模板：`PRD-review.md`",
+        )
+        required_rules = (
+            "变更字段为“来源定位”或“原文/全文未见”时，依据只能使用 `证据｜...`",
+            "用户明确要求只能触发复核，不能直接改写证据",
+            "回读 `_normalized/content.md` 和 `_normalized/source-map.json`",
+            "涉及视觉证据时，回读对应 `pages/page-NNN.png` 或 DOCX asset",
+            "依据记录复核过的块 ID、页码或 asset 路径及短引文摘要",
+            "无法验证时停止，不追加 A 事件",
+        )
+        for rule in required_rules:
+            with self.subTest(skill_rule=rule):
+                self.assertIn(rule, progressive_rules)
+            with self.subTest(template_rule=rule):
+                self.assertIn(rule, findings_log)
+
+    def test_dispositions_filter_activity_but_preserve_audit_history(self) -> None:
+        initial = {
+            "F-001": {
+                "严重度": "阻断",
+                "模块": "M5｜业务规则、状态与异常",
+                "判断": "[待确认] 推断｜需要确认恢复规则。",
+                "确认状态": "待确认",
+            }
+        }
+        resolved_event = {
+            "ID": "A-001",
+            "事件类型": "修订",
+            "关联 F-ID": "F-001",
+            "变更字段": "确认状态",
+            "变更前": "待确认",
+            "变更后": "已解决",
+            "依据": "证据｜B-020；已补充失败恢复规则和验收条件。",
+            "生效轮次": "第 3 轮｜等待审核 M6",
+        }
+        initial_snapshot = {
+            finding_id: finding.copy() for finding_id, finding in initial.items()
+        }
+        resolved_effective = fold_findings(initial, [resolved_event])
+        resolved_summary = summarize_effective_findings(resolved_effective)
+        self.assertEqual(initial, initial_snapshot)
+        self.assertEqual(resolved_event["ID"], "A-001")
+        self.assertEqual(
+            resolved_summary,
+            {
+                "decision": ("可进入下一阶段", "健康"),
+                "risk_counts": {"阻断": 0, "高": 0, "中": 0, "低": 0},
+                "pending_count": 0,
+                "module_counts": {},
+                "disposition_counts": {"已解决": 1, "不采纳": 0},
+            },
+        )
+
+        rejected_event = {
+            **resolved_event,
+            "变更后": "不采纳",
+            "依据": "用户明确要求｜接受该恢复风险，本期不处理。",
+        }
+        rejected_effective = fold_findings(initial, [rejected_event])
+        rejected_summary = summarize_effective_findings(rejected_effective)
+        self.assertEqual(
+            rejected_summary["decision"],
+            ("可进入下一阶段", "健康"),
+        )
+        self.assertEqual(rejected_summary["pending_count"], 0)
+        self.assertEqual(rejected_summary["module_counts"], {})
+        self.assertEqual(
+            rejected_summary["disposition_counts"],
+            {"已解决": 0, "不采纳": 1},
+        )
+        self.assertEqual(rejected_event["ID"], "A-001")
+
+        rejected_without_user_authority = {
+            **rejected_event,
+            "依据": "证据｜B-020；Agent 判断该风险可以接受。",
+        }
+        with self.assertRaises(ValueError):
+            fold_findings(initial, [rejected_without_user_authority])
+
+        nonactive_pending = {
+            "F-002": {
+                "严重度": "高",
+                "模块": "X6｜可实现、可测试与可追踪性",
+                "判断": "[待确认] 推断｜仍保留历史待确认文本。",
+                "确认状态": "已解决",
+            },
+            "F-003": {
+                "严重度": "中",
+                "模块": "M8｜验收、上线、运营与风险",
+                "判断": "事实｜风险已由用户明确接受。",
+                "确认状态": "不采纳",
+            },
+        }
+        nonactive_summary = summarize_effective_findings(nonactive_pending)
+        self.assertEqual(nonactive_summary["pending_count"], 0)
+        self.assertEqual(
+            nonactive_summary["decision"],
+            ("可进入下一阶段", "健康"),
+        )
+
+    def test_activity_and_disposition_contract_is_visible_in_reports(self) -> None:
+        activity_rows = (
+            "| 已确认、待确认 | 活动 | 参与活动风险计数、优先项、活动问题数、待确认计数和当前决策 |",
+            "| 已解决、不采纳 | 非活动 | 不参与上述计算；F 记录与 A 修订记录永久保留 |",
+        )
+        decision_rows = (
+            "| 2 | 至少存在 1 个活动阻断发现 | 暂不进入 | 阻断 |",
+            "| 3 | 至少存在 1 个活动高风险发现，或活动待确认数大于 0 | 有条件进入 | 需关注 |",
+            "| 4 | 不满足以上条件，但至少存在 1 个活动中或低风险发现 | 可进入下一阶段 | 需关注 |",
+            "| 5 | 完全没有活动发现 | 可进入下一阶段 | 健康 |",
+        )
+        for target_name, target in (("skill", self.skill), ("rubric", self.rubric)):
+            for row in (*activity_rows, *decision_rows):
+                with self.subTest(target=target_name, row=row):
+                    self.assertIn(row, target)
+            self.assertIn(
+                "先确定每条有效发现的确认状态，再过滤活动集，最后计算风险、优先项、模块、待确认和决策",
+                target,
+            )
+
+        direct = section(
+            self.templates,
+            "## 1. 直接报告：`PRD-review.md`",
+            "## 2. 逐步审核计划：`_review-plan.md`",
+        )
+        progressive = section(
+            self.templates,
+            "逐步模式初始化 `PRD-review.md`",
+            "## 3. 模块追加",
+        )
+        for target_name, target in (("direct", direct), ("progressive", progressive)):
+            with self.subTest(report=target_name):
+                self.assertIn(
+                    "**处置统计**：已解决 <数量>；不采纳 <数量>", target
+                )
+                self.assertIn(
+                    "| 模块 | 适用性 | 状态 | 活动问题数 | 结论 |", target
+                )
+                self.assertIn("阻断、高、中、低均只统计活动发现", target)
+                self.assertIn("待确认统计仅统计活动发现", target)
+
+        self.assertIn("阻断、高、中、低均只统计活动发现", self.skill)
+        self.assertIn("模块状态只由活动发现决定", self.rubric)
+
+        for target_name, target in (
+            ("style", self.writing_style),
+            ("README", self.readme),
+        ):
+            with self.subTest(target=target_name):
+                self.assertIn("已解决数和不采纳数", target)
+                self.assertIn("活动发现", target)
+
+        progressive_rules = section(
+            self.skill,
+            "### 逐步审核",
+            "## 6. 交付前检查",
+        )
+        disposition_rules = (
+            "`已解决` 的 A 事件依据只允许 `用户明确要求｜<解决说明>` 或 `证据｜<解决证据>`",
+            "`不采纳` 的 A 事件依据只允许 `用户明确要求｜<不采纳理由/风险接受说明>`",
+            "不得由 Agent 自行设置 `不采纳`",
+            "处置统计记录已解决数和不采纳数",
+            "模块概览的问题数是活动问题数",
+            "direct 一次性报告也使用同一活动集口径",
+        )
+        for rule in disposition_rules:
+            with self.subTest(disposition_rule=rule):
+                self.assertIn(rule, progressive_rules if "A 事件" in rule or "Agent" in rule else self.skill)
 
     def test_report_reuse_validates_all_identity_fields_and_ignores_old_dirs(
         self,
