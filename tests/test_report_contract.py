@@ -21,6 +21,13 @@ METADATA_FIELDS = (
     "复杂度",
     "审核范围",
 )
+UNREADABLE_METADATA_FIELDS = (
+    "审核来源",
+    "原文哈希",
+    "规范化版本",
+    "报告版本",
+    "审核模式",
+)
 
 
 def section(text: str, start: str, end: str | None = None) -> str:
@@ -94,7 +101,9 @@ def assert_readable_finding(testcase: unittest.TestCase, finding: str) -> None:
 
 
 def assert_metadata_is_in_appendix(
-    testcase: unittest.TestCase, report: str
+    testcase: unittest.TestCase,
+    report: str,
+    expected_fields: tuple[str, ...],
 ) -> None:
     appendix_heading = "## 审核附录"
     testcase.assertEqual(
@@ -103,7 +112,7 @@ def assert_metadata_is_in_appendix(
         msg="report must contain exactly one audit appendix",
     )
     before_appendix, appendix_body = report.split(appendix_heading, 1)
-    for field in METADATA_FIELDS:
+    for field in expected_fields:
         with testcase.subTest(metadata_field=field):
             testcase.assertNotIn(field, before_appendix)
             testcase.assertIn(f"| {field} |", appendix_body)
@@ -234,7 +243,7 @@ class ReportContractTests(unittest.TestCase):
         )
         report = section(direct, "# <PRD 名称>审核报告")
 
-        assert_metadata_is_in_appendix(self, report)
+        assert_metadata_is_in_appendix(self, report, METADATA_FIELDS)
 
     def test_detailed_finding_uses_natural_labels_and_retains_traceability(self) -> None:
         direct = section(
@@ -278,10 +287,28 @@ class ReportContractTests(unittest.TestCase):
                 self.assertIn(heading, summary)
         self.assertNotEqual(summary.removeprefix(start_marker).strip(), "")
 
+        forbidden_summary_content = (
+            "详细问题",
+            "整体问题",
+            "整体发现",
+            "F-001",
+            "F-<",
+            *NATURAL_LABELS,
+        )
+        for forbidden_content in forbidden_summary_content:
+            with self.subTest(forbidden_summary_content=forbidden_content):
+                self.assertNotIn(forbidden_content, summary)
+
+        initial_finding = "#### F-001｜<严重度>｜<问题短标题>"
         after_summary = progressive_report[
             progressive_report.index(end_marker) + len(end_marker) :
         ]
         self.assertRegex(after_summary, r"(?m)^#{2,4} (?:整体|详细)问题$")
+        self.assertIn(initial_finding, progressive_report)
+        self.assertGreater(
+            progressive_report.index(initial_finding),
+            progressive_report.index(end_marker) + len(end_marker),
+        )
         self.assertIn("只允许替换两个标记之间的内容", self.skill)
 
     def test_progressive_report_keeps_metadata_in_audit_appendix(self) -> None:
@@ -292,7 +319,7 @@ class ReportContractTests(unittest.TestCase):
         )
         report = section(progressive_report, "# <PRD 名称>审核报告")
 
-        assert_metadata_is_in_appendix(self, report)
+        assert_metadata_is_in_appendix(self, report, METADATA_FIELDS)
 
     def test_progressive_initial_finding_uses_readable_contract(self) -> None:
         progressive_report = section(
@@ -334,7 +361,11 @@ class ReportContractTests(unittest.TestCase):
         self.assertIn("## 审核附录", unreadable)
         self.assertLess(unreadable.index("## 结论"), unreadable.index("## 审核附录"))
         report = section(unreadable, "# <PRD 名称>可读性检查")
-        assert_metadata_is_in_appendix(self, report)
+        assert_metadata_is_in_appendix(
+            self,
+            report,
+            UNREADABLE_METADATA_FIELDS,
+        )
 
 
 if __name__ == "__main__":
