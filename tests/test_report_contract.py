@@ -366,19 +366,27 @@ class ReportContractTests(unittest.TestCase):
         isolation_action = r"(?:不读取|不得读取|忽略该目录|跳过该目录)"
         identity_header = "| 产物 | 原文哈希 | 规范化版本 | 报告版本 |"
         decision_header = "| 结果 | 条件 | 动作 |"
-        reuse_row = "| 复用 | 三项全部匹配 | 读取现有报告 |"
+        direct_reuse_row = "| 复用 | 三项全部匹配 | 读取现有报告 |"
+        progressive_reuse_row = "| 复用 | 三项全部匹配 | 读取三份状态并续审 |"
         invalid_row = "| 失效 | 任一字段缺失或不匹配 | 停止，不读取 |"
         direct_identity_rows = (
-            "| `PRD-review.md` | 必须匹配 | 必须匹配 | 必须匹配 |",
+            "| `PRD-review.md` | `manifest.sha256` | "
+            "`manifest.normalization_schema` | `REPORT_SCHEMA` |",
         )
         progressive_identity_rows = (
-            "| `PRD-review.md` | 必须匹配 | 必须匹配 | 必须匹配 |",
-            "| `_review-plan.md` | 必须匹配 | 必须匹配 | 必须匹配 |",
-            "| `_findings-log.md` | 必须匹配 | 必须匹配 | 必须匹配 |",
+            "| `PRD-review.md` | `manifest.sha256` | "
+            "`manifest.normalization_schema` | `REPORT_SCHEMA` |",
+            "| `_review-plan.md` | `manifest.sha256` | "
+            "`manifest.normalization_schema` | `REPORT_SCHEMA` |",
+            "| `_findings-log.md` | `manifest.sha256` | "
+            "`manifest.normalization_schema` | `REPORT_SCHEMA` |",
         )
 
         def assert_reuse_tables(
-            rules: str, mode: str, identity_rows: tuple[str, ...]
+            rules: str,
+            mode: str,
+            identity_rows: tuple[str, ...],
+            reuse_row: str,
         ) -> None:
             required_lines = (
                 identity_header,
@@ -400,11 +408,17 @@ class ReportContractTests(unittest.TestCase):
             self.assertIn(reuse_row, decision_table)
             self.assertIn(invalid_row, decision_table)
 
-        assert_reuse_tables(direct_rules, "direct", direct_identity_rows)
+        assert_reuse_tables(
+            direct_rules,
+            "direct",
+            direct_identity_rows,
+            direct_reuse_row,
+        )
         assert_reuse_tables(
             progressive_rules,
             "progressive",
             progressive_identity_rows,
+            progressive_reuse_row,
         )
 
         isolation_rules = section(
