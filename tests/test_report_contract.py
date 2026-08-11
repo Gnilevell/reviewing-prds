@@ -407,6 +407,37 @@ class ReportContractTests(unittest.TestCase):
         )
         self.assertIn("只允许替换两个标记之间的内容", self.skill)
 
+    def test_progressive_module_append_marker_preserves_confirmed_content(self) -> None:
+        start_marker = "<!-- review-summary:start -->"
+        end_marker = "<!-- review-summary:end -->"
+        append_marker = "<!-- module-append-here -->"
+        progressive_report = section(
+            self.templates,
+            "逐步模式初始化 `PRD-review.md`",
+            "## 3. 模块追加",
+        )
+
+        self.assertEqual(progressive_report.count(append_marker), 1)
+        if progressive_report.count(append_marker) != 1:
+            self.fail("progressive report must contain one module append marker")
+
+        start_position = progressive_report.index(start_marker)
+        end_position = progressive_report.index(end_marker)
+        append_position = progressive_report.index(append_marker)
+        appendix_position = progressive_report.index("## 审核附录")
+        self.assertLess(start_position, end_position)
+        self.assertLess(end_position, append_position)
+        self.assertLess(append_position, appendix_position)
+
+        summary = section(progressive_report, start_marker, end_marker)
+        self.assertNotIn(append_marker, summary)
+        self.assertIn(
+            "把该单个标记替换为“一个新模块正文 + 原标记”",
+            self.skill,
+        )
+        self.assertIn("已确认模块正文不变", self.skill)
+        self.assertIn("审核附录始终在报告末尾", self.skill)
+
     def test_progressive_report_keeps_metadata_in_audit_appendix(self) -> None:
         progressive_report = section(
             self.templates,
