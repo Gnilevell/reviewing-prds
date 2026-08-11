@@ -400,7 +400,7 @@ class ReportContractTests(unittest.TestCase):
             r"(?m)^#{3,4} F-(?:001|<[^>]+>)｜",
         )
 
-        initial_finding = "#### F-001｜<严重度>｜<问题短标题>"
+        initial_finding = "### F-001｜<严重度>｜<问题短标题>"
         after_summary = progressive_report[
             progressive_report.index(end_marker) + len(end_marker) :
         ]
@@ -465,7 +465,7 @@ class ReportContractTests(unittest.TestCase):
             "逐步模式初始化 `PRD-review.md`",
             "## 3. 模块追加",
         )
-        finding_start = "#### F-001｜<严重度>｜<问题短标题>"
+        finding_start = "### F-001｜<严重度>｜<问题短标题>"
 
         self.assertIn(finding_start, progressive_report)
         finding = section(progressive_report, finding_start, "### 下一步")
@@ -473,6 +473,157 @@ class ReportContractTests(unittest.TestCase):
         self.assertIn("F-001", title)
         self.assertIn("<严重度>", title)
         assert_readable_finding(self, finding)
+
+    def test_progressive_priority_rule_matches_direct_report(self) -> None:
+        progressive_rules = section(
+            self.skill,
+            "### 逐步审核",
+            "## 6. 交付前检查",
+        )
+        progressive_template = section(
+            self.templates,
+            "逐步模式初始化 `PRD-review.md`",
+            "## 3. 模块追加",
+        )
+        shared_priority_clauses = (
+            "“优先处理”列出全部阻断发现",
+            "高风险发现按“影响范围→依赖阻塞程度→处理紧迫度”排序",
+            "补到至少 3 项",
+            "不足 3 项时不凑数",
+            "不补中、低风险",
+            "阻断项都不得因条目限制被隐藏",
+        )
+        for target_name, target in (
+            ("progressive rules", progressive_rules),
+            ("progressive template", progressive_template),
+        ):
+            for clause in shared_priority_clauses:
+                with self.subTest(target=target_name, clause=clause):
+                    self.assertIn(clause, target)
+
+    def test_progressive_completed_state_is_read_only_and_idempotent(self) -> None:
+        progressive_rules = section(
+            self.skill,
+            "### 逐步审核",
+            "## 6. 交付前检查",
+        )
+        required_table_lines = (
+            "| 计划状态 | 完成态校验 | 动作 |",
+            "| 已完成 | 三份身份一致；报告有“审核完成结论”；summary/append marker "
+            "唯一且顺序正确；Findings Log 全量核对一致 | 只读复用三份产物；"
+            "不写文件；不寻找待确认模块 |",
+            "| 已完成 | 任一完成态条件缺失或不一致 | 停止；不读取审核内容；"
+            "不写文件 |",
+        )
+        for line in required_table_lines:
+            with self.subTest(table_line=line):
+                self.assertIn(line, progressive_rules)
+
+        completed_table = section(
+            progressive_rules,
+            "| 计划状态 | 完成态校验 | 动作 |",
+            "再按文件存在状态执行：",
+        )
+        self.assertEqual(
+            [line for line in completed_table.splitlines() if line.startswith("|")],
+            [
+                required_table_lines[0],
+                "| --- | --- | --- |",
+                required_table_lines[1],
+                required_table_lines[2],
+            ],
+        )
+        self.assertEqual(completed_table.count("| 已完成 |"), 2)
+
+    def test_progressive_recomputes_summary_and_modules_from_full_log(self) -> None:
+        progressive_rules = section(
+            self.skill,
+            "### 逐步审核",
+            "## 6. 交付前检查",
+        )
+        required_algorithm = (
+            "首次三份文件写入后，以及每轮模块处理后",
+            "有新发现时先追加到 `_findings-log.md`；无新发现也必须执行核对",
+            "从头读取完整 `_findings-log.md`",
+            "不得用本轮增量或对话记忆代替全量重算",
+            "| 核对项 | 从 `_findings-log.md` 全量重算 | 必须一致的报告位置 |",
+            "| 严重度计数 | 每个 F-ID 只计一次，按记录严重度统计阻断、高、中、低 "
+            "| 决策摘要风险计数 |",
+            "| 待确认计数 | 判断含 `[待确认]` 或当前确认状态为“待确认”的发现数 "
+            "| 决策摘要待确认计数 |",
+            "| 优先项 | 全部阻断；高风险按影响范围→依赖阻塞程度→处理紧迫度"
+            "补到至少 3 项 | 决策摘要优先处理 |",
+            "| 模块问题数 | 每个 F-ID 只计一次，按记录模块归组 | 模块概览问题数及"
+            "对应模块正文发现块数 |",
+            "任一数值、优先项或模块归组不一致时立即停止并报告漂移",
+            "不得继续写下一轮",
+        )
+        for rule in required_algorithm:
+            with self.subTest(rule=rule):
+                self.assertIn(rule, progressive_rules)
+
+    def test_progressive_two_round_transform_preserves_prior_module_bytes(self) -> None:
+        start_marker = "<!-- review-summary:start -->"
+        end_marker = "<!-- review-summary:end -->"
+        append_marker = "<!-- module-append-here -->"
+        progressive_template = section(
+            self.templates,
+            "逐步模式初始化 `PRD-review.md`",
+            "## 3. 模块追加",
+        )
+        report = section(
+            progressive_template,
+            "# <PRD 名称>审核报告",
+            "```",
+        )
+
+        def replace_summary(text: str, round_name: str) -> str:
+            replacement = (
+                f"\n## 决策摘要\n\n{round_name}\n\n"
+                "## 优先处理\n\n无\n\n"
+                "## 模块概览\n\n无\n"
+            )
+            start = text.index(start_marker) + len(start_marker)
+            end = text.index(end_marker, start)
+            return text[:start] + replacement + text[end:]
+
+        module_a = "\n## 1. M1｜模块 A\n\nA-BYTE-SENTINEL\n"
+        round_one = replace_summary(report, "round-one")
+        round_one = round_one.replace(
+            append_marker,
+            module_a + append_marker,
+            1,
+        )
+        module_a_start = round_one.index(module_a)
+        module_a_bytes = round_one[
+            module_a_start : module_a_start + len(module_a)
+        ].encode()
+
+        module_b = "\n## 2. M2｜模块 B\n\nB-BYTE-SENTINEL\n"
+        round_two = replace_summary(round_one, "round-two")
+        round_two = round_two.replace(
+            append_marker,
+            module_b + append_marker,
+            1,
+        )
+
+        preserved_start = round_two.index(module_a)
+        preserved_bytes = round_two[
+            preserved_start : preserved_start + len(module_a)
+        ].encode()
+        self.assertEqual(preserved_bytes, module_a_bytes)
+        self.assertLess(round_two.index(module_a), round_two.index(module_b))
+        self.assertEqual(round_two.count(start_marker), 1)
+        self.assertEqual(round_two.count(end_marker), 1)
+        self.assertEqual(round_two.count(append_marker), 1)
+        self.assertLess(round_two.index(start_marker), round_two.index(end_marker))
+        self.assertLess(round_two.index(end_marker), round_two.index(module_a))
+        self.assertLess(round_two.index(module_b), round_two.index(append_marker))
+        self.assertLess(round_two.index(append_marker), round_two.index("## 审核附录"))
+        self.assertEqual(
+            re.findall(r"(?m)^## [^\n]+$", round_two)[-1],
+            "## 审核附录",
+        )
 
     def test_progressive_module_finding_uses_readable_contract(self) -> None:
         module_template = section(
@@ -527,7 +678,9 @@ class ReportContractTests(unittest.TestCase):
         identity_header = "| 产物 | 原文哈希 | 规范化版本 | 报告版本 |"
         decision_header = "| 结果 | 条件 | 动作 |"
         direct_reuse_row = "| 复用 | 三项全部匹配 | 读取现有报告 |"
-        progressive_reuse_row = "| 复用 | 三项全部匹配 | 读取三份状态并续审 |"
+        progressive_reuse_row = (
+            "| 复用 | 三项全部匹配 | 读取三份状态并按计划状态分流 |"
+        )
         invalid_row = "| 失效 | 任一字段缺失或不匹配 | 停止，不读取 |"
         direct_identity_rows = (
             "| `PRD-review.md` | `manifest.sha256` | "
@@ -675,6 +828,23 @@ class ReportContractTests(unittest.TestCase):
             unreadable,
             r"(?:不(?:得)?生成猜测性发现|不推测原文)",
         )
+
+    def test_unreadable_visual_routing_distinguishes_pdf_and_docx_scope(self) -> None:
+        unreadable = section(
+            self.templates,
+            "## 不可读视觉证据的停止模板：`PRD-review.md`",
+        )
+        routing_rules = (
+            "扫描 PDF 的必要视觉页不可读时，使用五节不可读停止报告",
+            "DOCX 局部不可读时，使用正常审核报告",
+            "受影响模块使用特殊状态“无法评估”",
+            "其余明确不受影响的模块继续审核",
+            "只有 DOCX 全部有效审核范围受影响时，才使用五节不可读停止报告",
+        )
+        for target_name, target in (("skill", self.skill), ("template", unreadable)):
+            for rule in routing_rules:
+                with self.subTest(target=target_name, rule=rule):
+                    self.assertIn(rule, target)
 
 
 if __name__ == "__main__":
