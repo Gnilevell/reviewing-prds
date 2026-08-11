@@ -367,6 +367,11 @@ class ReportContractTests(unittest.TestCase):
         )
         summary = section(progressive_report, start_marker, end_marker)
         summary_headings = ("## 决策摘要", "## 优先处理", "## 模块概览")
+        self.assertEqual(
+            re.findall(r"(?m)^## [^\n]+$", summary),
+            list(summary_headings),
+            msg="summary must contain exactly the three reader-facing h2 sections",
+        )
         heading_matches = []
         for heading in summary_headings:
             match = re.search(rf"(?m)^{re.escape(heading)}$", summary)
@@ -475,6 +480,20 @@ class ReportContractTests(unittest.TestCase):
             "## 3. 模块追加",
             "## 4. Findings Log：`_findings-log.md`",
         )
+        module_body_start = module_template.index("## <顺序号>. <M 编号｜模块名>")
+        module_body_end = module_template.index("```", module_body_start)
+        rendered_module = module_template[module_body_start:module_body_end]
+        expected_sections = (
+            "### 模块结论",
+            "### 证据覆盖",
+            "### 详细问题",
+            "### 本轮停顿",
+        )
+        self.assertEqual(
+            re.findall(r"(?m)^### [^\n]+$", rendered_module),
+            list(expected_sections),
+            msg="each progressive round must contain exactly one ordered module body",
+        )
         finding_start = "#### F-<连续编号>｜<严重度>｜<问题短标题>"
 
         self.assertIn(finding_start, module_template)
@@ -483,6 +502,17 @@ class ReportContractTests(unittest.TestCase):
         self.assertIn("F-<连续编号>", title)
         self.assertIn("<严重度>", title)
         assert_readable_finding(self, finding)
+
+        completion_heading = "## 审核完成结论"
+        append_marker = "<!-- module-append-here -->"
+        self.assertEqual(module_template.count(completion_heading), 1)
+        self.assertEqual(module_template.count(append_marker), 1)
+        if completion_heading in module_template and append_marker in module_template:
+            self.assertLess(
+                module_template.index(completion_heading),
+                module_template.index(append_marker),
+                msg="the final-round conclusion must be inserted before the marker",
+            )
 
     def test_report_reuse_validates_all_identity_fields_and_ignores_old_dirs(
         self,
@@ -579,6 +609,7 @@ class ReportContractTests(unittest.TestCase):
             self.templates,
             "## 不可读视觉证据的停止模板：`PRD-review.md`",
         )
+        report = section(unreadable, "# <PRD 名称>可读性检查", "```")
 
         expected_order = (
             "## 结论",
@@ -587,12 +618,36 @@ class ReportContractTests(unittest.TestCase):
             "## 重新提交要求",
             "## 审核附录",
         )
-        assert_ordered(self, unreadable, expected_order)
-        report = section(unreadable, "# <PRD 名称>可读性检查")
+        self.assertEqual(
+            re.findall(r"(?m)^## [^\n]+$", report),
+            list(expected_order),
+            msg="unreadable report must contain only the five stop-report sections",
+        )
         assert_metadata_is_in_appendix(
             self,
             report,
             UNREADABLE_METADATA_FIELDS,
+        )
+        appendix = section(report, "## 审核附录")
+        appendix_fields = re.findall(
+            r"(?m)^\| ([^|]+?) \| <[^>\n]+> \|$",
+            appendix,
+        )
+        self.assertEqual(appendix_fields, list(UNREADABLE_METADATA_FIELDS))
+        self.assertNotIn("| 复杂度 |", appendix)
+        self.assertNotIn("| 审核范围 |", appendix)
+
+        self.assertNotRegex(report, r"(?m)^### F-")
+        self.assertNotRegex(
+            report,
+            r"(?m)^#{2,3} (?:背景|用户与场景|目标、指标与范围|功能需求|"
+            r"规则、状态与异常|数据、埋点、权限、运营与上线|风险与待决事项)$",
+        )
+        self.assertNotIn("**问题**", report)
+        self.assertIn("不套用通用 PRD 清单", unreadable)
+        self.assertRegex(
+            unreadable,
+            r"(?:不(?:得)?生成猜测性发现|不推测原文)",
         )
 
 
