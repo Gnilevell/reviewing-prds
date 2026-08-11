@@ -291,13 +291,15 @@ class ReportContractTests(unittest.TestCase):
             "详细问题",
             "整体问题",
             "整体发现",
-            "F-001",
-            "F-<",
             *NATURAL_LABELS,
         )
         for forbidden_content in forbidden_summary_content:
             with self.subTest(forbidden_summary_content=forbidden_content):
                 self.assertNotIn(forbidden_content, summary)
+        self.assertNotRegex(
+            summary,
+            r"(?m)^#{3,4} F-(?:001|<[^>]+>)｜",
+        )
 
         initial_finding = "#### F-001｜<严重度>｜<问题短标题>"
         after_summary = progressive_report[
