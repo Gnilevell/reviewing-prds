@@ -308,6 +308,16 @@ class ReportContractTests(unittest.TestCase):
 
         self.assertIn("| 优先级 | 问题 | 影响 | 下一步 |", report)
         self.assertIn("| 优先级 | 问题 | 影响 | 下一步 |", progressive)
+        self.assertIn("| <1> |", report)
+        self.assertIn("| <2> |", report)
+        self.assertIn("| <1> |", progressive)
+        for forbidden_priority_label in ("P0", "P1", "P2"):
+            with self.subTest(forbidden_priority_label=forbidden_priority_label):
+                self.assertNotIn(forbidden_priority_label, self.templates)
+        self.assertIn(
+            "优先级列只写顺序值 1、2、3……，不建立新的等级体系。",
+            self.skill,
+        )
         self.assertIn("| <M1-M8 中的适用模块> |", report)
         self.assertIn("| <X1-X6 中的适用跨模块维度> |", report)
 
