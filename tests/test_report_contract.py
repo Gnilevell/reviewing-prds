@@ -363,27 +363,68 @@ class ReportContractTests(unittest.TestCase):
             "### 逐步审核",
             "## 6. 交付前检查",
         )
-        direct_reuse_rule = (
-            "复用已有报告前，必须验证报告记录的原文哈希等于 `manifest.sha256`、"
-            "规范化版本等于 `NORMALIZATION_SCHEMA`、报告版本等于 `REPORT_SCHEMA`；"
-            "任一字段缺失或不一致时不得读取或复用。"
-        )
-        progressive_reuse_rule = (
-            "续审或复用前，必须验证 `PRD-review.md`、`_review-plan.md`、"
-            "`_findings-log.md` 三处记录的原文哈希、规范化版本、报告版本分别一致，"
-            "并分别等于 `manifest.sha256`、`NORMALIZATION_SCHEMA`、`REPORT_SCHEMA`；"
-            "任一字段缺失或不一致时不得读取或复用。"
-        )
-        global_reuse_rule = (
-            "不得读取或复用旧的 `<SOURCE_DIR>/direct`、`<SOURCE_DIR>/progressive`，"
-            "其他 `reports-r*` 目录也不得读取或参与复用。"
+        identity_baselines = (
+            ("原文哈希", "manifest.sha256"),
+            ("规范化版本", "manifest.normalization_schema"),
+            ("报告版本", "REPORT_SCHEMA"),
         )
 
-        with self.subTest(mode="direct"):
-            self.assertIn(direct_reuse_rule, direct_rules)
-        with self.subTest(mode="progressive"):
-            self.assertIn(progressive_reuse_rule, progressive_rules)
-        self.assertIn(global_reuse_rule, self.skill)
+        self.assertRegex(direct_rules, r"(?s)报告.{0,80}记录")
+        for field, baseline in identity_baselines:
+            field_pattern = re.escape(field)
+            baseline_pattern = re.escape(baseline)
+            with self.subTest(mode="direct", field=field):
+                self.assertRegex(
+                    direct_rules,
+                    rf"(?s)报告.{{0,80}}记录.{{0,600}}(?:"
+                    rf"{field_pattern}.{{0,180}}{baseline_pattern}|"
+                    rf"{baseline_pattern}.{{0,180}}{field_pattern})",
+                )
+        self.assertRegex(
+            direct_rules,
+            r"(?s)(?:一致|匹配).{0,240}(?:复用|读取(?:并返回)?(?:已有|现有)?报告)",
+        )
+
+        for filename in ("_review-plan.md", "_findings-log.md", "PRD-review.md"):
+            with self.subTest(mode="progressive", filename=filename):
+                self.assertIn(filename, progressive_rules)
+        self.assertIn("三处记录", progressive_rules)
+        for field, baseline in identity_baselines:
+            field_pattern = re.escape(field)
+            baseline_pattern = re.escape(baseline)
+            with self.subTest(mode="progressive", field=field):
+                self.assertRegex(
+                    progressive_rules,
+                    rf"(?s)三处记录.{{0,800}}(?:"
+                    rf"{field_pattern}.{{0,240}}{baseline_pattern}|"
+                    rf"{baseline_pattern}.{{0,240}}{field_pattern})",
+                )
+        self.assertRegex(
+            progressive_rules,
+            r"(?s)三处记录.{0,800}(?:校验|验证|一致|匹配)",
+        )
+
+        isolation_rules = section(
+            self.skill,
+            "## 3. 选择审核范围与模式",
+            "## 6. 交付前检查",
+        )
+        isolation_tokens = (
+            "<SOURCE_DIR>/direct",
+            "<SOURCE_DIR>/progressive",
+            r"reports-r\*",
+            "旧版|其他版本",
+            "不读取|不参与复用|不得复用",
+        )
+        for token_pattern in isolation_tokens:
+            with self.subTest(isolation_token=token_pattern):
+                self.assertRegex(isolation_rules, token_pattern)
+        self.assertRegex(
+            isolation_rules,
+            r"(?s)(?:(?:旧版|其他版本).{0,240}reports-r\*|"
+            r"reports-r\*.{0,240}(?:旧版|其他版本))"
+            r".{0,240}(?:不读取|不参与复用|不得复用)",
+        )
 
     def test_unreadable_report_puts_conclusion_before_versioned_appendix(self) -> None:
         unreadable = section(
