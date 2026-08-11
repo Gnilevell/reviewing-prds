@@ -241,6 +241,21 @@ MODULE_VALUE_PATTERN = re.compile(
 JUDGMENT_PREFIXES = ("事实｜", "[待确认] 推断｜")
 AMENDMENT_BASIS_PREFIXES = ("用户明确要求｜", "证据｜")
 ACTIVE_FINDING_STATUSES = {"已确认", "待确认"}
+REJECTION_INVALIDITY_MARKERS = (
+    "不成立",
+    "不适用",
+    "不在当前范围",
+    "不属于当前范围",
+)
+REJECTION_DEFERRAL_MARKERS = (
+    "接受风险",
+    "风险接受",
+    "本期不处理",
+    "暂不处理",
+    "暂缓",
+    "延期",
+    "资源不足",
+)
 
 
 def valid_revision_value(field: str, value: str) -> bool:
@@ -276,7 +291,12 @@ def valid_amendment_audit(event: dict[str, str]) -> bool:
     if event.get("变更字段") in {"来源定位", "原文/全文未见"}:
         return matching_prefix == "证据｜"
     if event.get("变更字段") == "确认状态" and event.get("变更后") == "不采纳":
-        return matching_prefix == "用户明确要求｜"
+        if matching_prefix != "用户明确要求｜":
+            return False
+        reason = basis[len(matching_prefix) :]
+        return any(marker in reason for marker in REJECTION_INVALIDITY_MARKERS) and not any(
+            marker in reason for marker in REJECTION_DEFERRAL_MARKERS
+        )
     return True
 
 
@@ -1528,7 +1548,7 @@ class ReportContractTests(unittest.TestCase):
         rejected_event = {
             **resolved_event,
             "变更后": "不采纳",
-            "依据": "用户明确要求｜接受该恢复风险，本期不处理。",
+            "依据": "用户明确要求｜该发现不成立，原文已经说明失败恢复规则。",
         }
         rejected_effective = fold_findings(initial, [rejected_event])
         rejected_summary = summarize_effective_findings(rejected_effective)
@@ -1571,6 +1591,84 @@ class ReportContractTests(unittest.TestCase):
             nonactive_summary["decision"],
             ("可进入下一阶段", "健康"),
         )
+
+    def test_rejected_status_requires_invalidity_not_accepted_risk(self) -> None:
+        initial = {
+            "F-001": {
+                "严重度": "阻断",
+                "模块": "M5｜业务规则、状态与异常",
+                "判断": "事实｜失败恢复规则缺失，当前无法验收。",
+                "确认状态": "已确认",
+            }
+        }
+        rejected_reasons = (
+            "用户明确要求｜接受风险，本期不处理。",
+            "用户明确要求｜延期到下一期处理。",
+            "用户明确要求｜不做。",
+        )
+        for basis in rejected_reasons:
+            event = {
+                "ID": "A-001",
+                "事件类型": "修订",
+                "关联 F-ID": "F-001",
+                "变更字段": "确认状态",
+                "变更前": "已确认",
+                "变更后": "不采纳",
+                "依据": basis,
+                "生效轮次": "第 3 轮｜等待审核 M6",
+            }
+            with self.subTest(reject_reason=basis):
+                with self.assertRaises(ValueError):
+                    fold_findings(initial, [event])
+
+        unchanged_summary = summarize_effective_findings(initial)
+        self.assertEqual(unchanged_summary["decision"], ("暂不进入", "阻断"))
+        self.assertEqual(unchanged_summary["risk_counts"]["阻断"], 1)
+
+        explicit_invalidity = {
+            "ID": "A-001",
+            "事件类型": "修订",
+            "关联 F-ID": "F-001",
+            "变更字段": "确认状态",
+            "变更前": "已确认",
+            "变更后": "不采纳",
+            "依据": "用户明确要求｜该发现不成立：原文已明确失败恢复规则。",
+            "生效轮次": "第 3 轮｜等待审核 M6",
+        }
+        effective = fold_findings(initial, [explicit_invalidity])
+        summary = summarize_effective_findings(effective)
+        self.assertEqual(effective["F-001"]["确认状态"], "不采纳")
+        self.assertEqual(summary["decision"], ("可进入下一阶段", "健康"))
+        self.assertEqual(summary["disposition_counts"]["不采纳"], 1)
+        self.assertEqual(explicit_invalidity["ID"], "A-001")
+
+        required_runtime_rules = (
+            "`不采纳` 只表示用户明确确认该发现不成立、不适用或不属于当前范围，因此退出活动集",
+            "风险成立但用户接受、本期不处理、暂缓、延期或资源不足，都不得改为 `不采纳`",
+            "不追加确认状态修订事件",
+            "原确认状态保持“已确认”或“待确认”",
+            "继续参与严重度、优先项、活动问题数和当前决策",
+            "用户接受/延期，但风险仍活动",
+            "模糊的“不做”不足以证明发现不成立",
+        )
+        progressive_rules = section(
+            self.skill,
+            "### 逐步审核",
+            "## 6. 交付前检查",
+        )
+        findings_log = section(
+            self.templates,
+            "## 4. Findings Log：`_findings-log.md`",
+            "## 不可读视觉证据的停止模板：`PRD-review.md`",
+        )
+        for rule in required_runtime_rules:
+            with self.subTest(skill_rule=rule):
+                self.assertIn(rule, progressive_rules)
+            with self.subTest(template_rule=rule):
+                self.assertIn(rule, findings_log)
+
+        self.assertIn("不采纳不表示接受成立风险", self.rubric)
+        self.assertIn("接受或延期成立风险时仍保留为活动发现", self.readme)
 
     def test_activity_and_disposition_contract_is_visible_in_reports(self) -> None:
         activity_rows = (
@@ -1631,7 +1729,7 @@ class ReportContractTests(unittest.TestCase):
         )
         disposition_rules = (
             "`已解决` 的 A 事件依据只允许 `用户明确要求｜<解决说明>` 或 `证据｜<解决证据>`",
-            "`不采纳` 的 A 事件依据只允许 `用户明确要求｜<不采纳理由/风险接受说明>`",
+            "`不采纳` 只表示用户明确确认该发现不成立、不适用或不属于当前范围，因此退出活动集",
             "不得由 Agent 自行设置 `不采纳`",
             "处置统计记录已解决数和不采纳数",
             "模块概览的问题数是活动问题数",
