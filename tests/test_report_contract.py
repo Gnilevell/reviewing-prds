@@ -222,6 +222,38 @@ ALLOWED_REVISION_FIELDS = {
     "建议文本",
     "确认状态",
 }
+ENUMERATED_REVISION_VALUES = {
+    "严重度": {"阻断", "高", "中", "低"},
+    "问题类型": {
+        "矛盾",
+        "缺失",
+        "歧义",
+        "不可测试",
+        "不可实现",
+        "可读性",
+        "范围待确认",
+    },
+    "确认状态": {"已确认", "待确认", "已解决", "不采纳"},
+}
+MODULE_VALUE_PATTERN = re.compile(
+    r"^(?:M[1-8]|X[1-6])(?:(?:\s*[｜|]\s*|\s+)\S.*)?$"
+)
+JUDGMENT_PREFIXES = ("事实｜", "[待确认] 推断｜")
+
+
+def valid_revision_value(field: str, value: str) -> bool:
+    if not value or not value.strip():
+        return False
+    if field in ENUMERATED_REVISION_VALUES:
+        return value in ENUMERATED_REVISION_VALUES[field]
+    if field == "模块":
+        return MODULE_VALUE_PATTERN.fullmatch(value) is not None
+    if field == "判断":
+        return any(
+            value.startswith(prefix) and bool(value[len(prefix) :].strip())
+            for prefix in JUDGMENT_PREFIXES
+        )
+    return True
 
 
 def fold_findings(
@@ -240,7 +272,9 @@ def fold_findings(
         after = event.get("变更后", "")
         if finding_id not in effective or field not in ALLOWED_REVISION_FIELDS:
             raise ValueError("invalid target")
-        if effective[finding_id].get(field) != before or not after:
+        if effective[finding_id].get(field) != before or not valid_revision_value(
+            field, after
+        ):
             raise ValueError("invalid amendment value")
         effective[finding_id][field] = after
     return effective
@@ -1144,6 +1178,93 @@ class ReportContractTests(unittest.TestCase):
             with self.subTest(invalid_event=event):
                 with self.assertRaises(ValueError):
                     fold_findings(initial, [event])
+
+    def test_findings_log_rejects_invalid_field_level_amendments(self) -> None:
+        initial = {
+            "F-001": {
+                "严重度": "高",
+                "模块": "M1｜背景、目标与范围",
+                "问题类型": "缺失",
+                "来源定位": "B-001；第 8 行",
+                "原文/全文未见": "全文未见：验收标准",
+                "判断": "事实｜全文未定义验收标准。",
+                "影响角色": "产品、研发、测试",
+                "建议": "补充可验证的验收条件。",
+                "建议文本": "验收条件：保存成功后展示成功提示。",
+                "确认状态": "待确认",
+            }
+        }
+
+        invalid_changes = (
+            ("ID", "A-999"),
+            ("关联 F-ID", "F-999"),
+            ("严重度", "P0"),
+            ("模块", "M9｜不存在的模块"),
+            ("问题类型", "体验问题"),
+            ("确认状态", "任意状态"),
+            ("判断", "推断｜需要确认权限边界。"),
+            ("判断", "事实｜"),
+            ("判断", "[待确认] 推断｜"),
+        )
+        for field, after in invalid_changes:
+            before = initial["F-001"].get(field, "")
+            event = {
+                "ID": "A-001",
+                "事件类型": "修订",
+                "关联 F-ID": "F-001",
+                "变更字段": field,
+                "变更前": before,
+                "变更后": after,
+            }
+            with self.subTest(field=field, after=after):
+                with self.assertRaises(ValueError):
+                    fold_findings(initial, [event])
+
+        valid_changes = (
+            ("严重度", "阻断"),
+            ("模块", "X6｜可追溯性"),
+            ("问题类型", "范围待确认"),
+            ("确认状态", "已解决"),
+            ("判断", "事实｜目标口径与指标定义矛盾。"),
+            ("判断", "[待确认] 推断｜需要确认管理员的删除权限。"),
+        )
+        for field, after in valid_changes:
+            event = {
+                "ID": "A-001",
+                "事件类型": "修订",
+                "关联 F-ID": "F-001",
+                "变更字段": field,
+                "变更前": initial["F-001"][field],
+                "变更后": after,
+            }
+            with self.subTest(valid_field=field, valid_after=after):
+                effective = fold_findings(initial, [event])
+                self.assertEqual(effective["F-001"][field], after)
+
+        progressive_rules = section(
+            self.skill,
+            "### 逐步审核",
+            "## 6. 交付前检查",
+        )
+        findings_log = section(
+            self.templates,
+            "## 4. Findings Log：`_findings-log.md`",
+            "## 不可读视觉证据的停止模板：`PRD-review.md`",
+        )
+        required_rules = (
+            "不得修改 ID 或关联 F-ID 本身",
+            "严重度只允许“阻断、高、中、低”",
+            "模块编号只允许 M1-M8 或 X1-X6",
+            "问题类型只允许“矛盾、缺失、歧义、不可测试、不可实现、可读性、范围待确认”",
+            "确认状态只允许“已确认、待确认、已解决、不采纳”",
+            "判断必须以 `事实｜` 或 `[待确认] 推断｜` 开头，且前缀后正文非空",
+            "非法事件不得参与归并、摘要或决策重算",
+        )
+        for rule in required_rules:
+            with self.subTest(skill_rule=rule):
+                self.assertIn(rule, progressive_rules)
+            with self.subTest(template_rule=rule):
+                self.assertIn(rule, findings_log)
 
     def test_report_reuse_validates_all_identity_fields_and_ignores_old_dirs(
         self,
