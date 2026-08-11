@@ -629,13 +629,39 @@ class ReportContractTests(unittest.TestCase):
             UNREADABLE_METADATA_FIELDS,
         )
         appendix = section(report, "## 审核附录")
-        appendix_fields = re.findall(
-            r"(?m)^\| ([^|]+?) \| <[^>\n]+> \|$",
-            appendix,
-        )
+
+        def two_column_data_fields(table: str) -> list[str]:
+            fields = []
+            for line in table.splitlines():
+                match = re.fullmatch(r"\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|", line)
+                if match is None:
+                    continue
+                first_cell, second_cell = (cell.strip() for cell in match.groups())
+                if (first_cell, second_cell) == ("字段", "内容"):
+                    continue
+                if all(re.fullmatch(r":?-+:?", cell) for cell in (first_cell, second_cell)):
+                    continue
+                fields.append(first_cell)
+            return fields
+
+        appendix_fields = two_column_data_fields(appendix)
         self.assertEqual(appendix_fields, list(UNREADABLE_METADATA_FIELDS))
         self.assertNotIn("| 复杂度 |", appendix)
         self.assertNotIn("| 审核范围 |", appendix)
+
+        mutated_appendix = appendix.replace(
+            "| 审核模式 | <直接报告/逐步审核> |",
+            "| 审核模式 | <直接报告/逐步审核> |\n| 备注 | 任意附加字段 |",
+        )
+        self.assertEqual(
+            two_column_data_fields(mutated_appendix),
+            [*UNREADABLE_METADATA_FIELDS, "备注"],
+            msg="parser must expose extra rows instead of ignoring non-placeholder values",
+        )
+        self.assertNotEqual(
+            two_column_data_fields(mutated_appendix),
+            list(UNREADABLE_METADATA_FIELDS),
+        )
 
         self.assertNotRegex(report, r"(?m)^### F-")
         self.assertNotRegex(
