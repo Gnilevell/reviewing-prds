@@ -147,6 +147,9 @@ class ReportContractTests(unittest.TestCase):
         cls.eval_scenarios = (ROOT / "tests" / "evals" / "scenarios.md").read_text(
             encoding="utf-8"
         )
+        cls.forward_results = (
+            ROOT / "tests" / "evals" / "forward-results.md"
+        ).read_text(encoding="utf-8")
         cls.design = (
             ROOT
             / "docs"
@@ -286,6 +289,53 @@ class ReportContractTests(unittest.TestCase):
         report = report_with_instructions.split("\n```", 1)[0]
 
         assert_metadata_is_in_appendix(self, report, METADATA_FIELDS)
+
+    def test_direct_summary_tables_cover_modules_pending_and_priorities(
+        self,
+    ) -> None:
+        direct = section(
+            self.templates,
+            "## 1. 直接报告：`PRD-review.md`",
+            "## 2. 逐步审核计划：`_review-plan.md`",
+        )
+        report_with_instructions = section(direct, "# <PRD 名称>审核报告")
+        report = report_with_instructions.split("\n```", 1)[0]
+        progressive = section(
+            self.templates,
+            "逐步模式初始化 `PRD-review.md`",
+            "## 3. 模块追加",
+        )
+
+        self.assertIn("| 优先级 | 问题 | 影响 | 下一步 |", report)
+        self.assertIn("| 优先级 | 问题 | 影响 | 下一步 |", progressive)
+        self.assertIn("| <M1-M8 中的适用模块> |", report)
+        self.assertIn("| <X1-X6 中的适用跨模块维度> |", report)
+
+        tracking_rule = (
+            "每条发现按“跟踪信息”的模块只计入对应 M 行或 X 行，不重复计数。"
+        )
+        pending_summary_rule = (
+            "待确认事项汇总判断含 [待确认] 或确认状态为“待确认”的发现，"
+            "按 F-ID 去重列出。"
+        )
+        for rule in (tracking_rule, pending_summary_rule):
+            self.assertIn(rule, direct)
+            self.assertIn(rule, self.skill)
+            self.assertIn(rule, self.writing_style)
+
+        self.assertNotIn(
+            "首屏依次给出决策摘要、风险计数、优先处理项和模块概览",
+            self.eval_scenarios,
+        )
+        self.assertNotIn(
+            "首屏依次呈现决策摘要、优先处理和模块概览",
+            self.forward_results,
+        )
+        self.assertIn(
+            "首屏只包括决策、一句话结论、风险计数和优先项",
+            self.eval_scenarios,
+        )
+        self.assertIn("模块概览位于报告前部、首屏之后", self.forward_results)
 
     def test_direct_report_uses_decision_semantics_and_explicit_empty_states(
         self,
@@ -621,8 +671,8 @@ class ReportContractTests(unittest.TestCase):
                 with self.subTest(target=target_name, split_rule=rule):
                     self.assertIn(rule, target)
 
-        self.assertIn("| <M 编号与名称> |", progressive_template)
-        self.assertIn("| <X 编号与名称> |", progressive_template)
+        self.assertIn("| <M1-M8 中的适用模块> |", progressive_template)
+        self.assertIn("| <X1-X6 中的适用跨模块维度> |", progressive_template)
 
     def test_progressive_two_round_transform_preserves_prior_module_bytes(self) -> None:
         start_marker = "<!-- review-summary:start -->"
