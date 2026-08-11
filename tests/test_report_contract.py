@@ -226,9 +226,54 @@ class ReportContractTests(unittest.TestCase):
             "## 1. 直接报告：`PRD-review.md`",
             "## 2. 逐步审核计划：`_review-plan.md`",
         )
-        report = section(direct, "# <PRD 名称>审核报告")
+        report_with_instructions = section(direct, "# <PRD 名称>审核报告")
+        report = report_with_instructions.split("\n```", 1)[0]
 
         assert_metadata_is_in_appendix(self, report, METADATA_FIELDS)
+
+    def test_direct_report_uses_decision_semantics_and_explicit_empty_states(
+        self,
+    ) -> None:
+        direct = section(
+            self.templates,
+            "## 1. 直接报告：`PRD-review.md`",
+            "## 2. 逐步审核计划：`_review-plan.md`",
+        )
+        report_with_instructions = section(direct, "# <PRD 名称>审核报告")
+        report = report_with_instructions.split("\n```", 1)[0]
+
+        self.assertIn(
+            "**当前决策**：<可进入下一阶段/有条件进入/暂不进入/无法评估>",
+            report,
+        )
+        self.assertNotIn(
+            "**当前决策**：<健康/需关注/阻断/无法评估>",
+            report,
+        )
+        self.assertIn(
+            "> 注：待确认是确认状态，可与阻断/高/中/低重叠，不参与严重度合计。",
+            report,
+        )
+
+        priority_rules = (
+            "列出全部阻断项",
+            "影响范围→依赖阻塞程度→处理紧迫度",
+            "符合优先范围（阻断+高）的发现不足 3 项时不凑数",
+            "不补中、低风险",
+            "不得隐藏任何阻断项",
+        )
+        for rule in priority_rules:
+            with self.subTest(priority_rule=rule):
+                self.assertIn(rule, direct)
+
+        empty_state_rules = (
+            "优先处理为空时写“无”",
+            "详细问题为空时写“无”",
+            "待确认事项为空时写“无”",
+        )
+        for rule in empty_state_rules:
+            with self.subTest(empty_state=rule):
+                self.assertIn(rule, direct)
 
     def test_detailed_finding_uses_natural_labels_and_retains_traceability(self) -> None:
         direct = section(
