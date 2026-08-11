@@ -87,7 +87,7 @@ Use $reviewing-prds to review this PRD and return evidence-backed findings.
 
 正常报告按“决策摘要 → 优先处理 → 模块概览 → 详细问题 → 待确认事项 → 审核附录”组织。首屏先给是否可进入下一阶段、风险数量和优先动作；原文哈希、schema、审核模式等技术信息集中放在末尾附录。每条详细问题依次呈现问题、证据、影响、修改建议、可直接采用的修订文本和跟踪信息。
 
-逐步模式用唯一的 summary marker 标记可更新摘要，并用唯一的 append marker 标记模块插入位置。每轮只更新摘要区并在 append marker 前新增一个模块；已经确认的整体问题和模块正文不重写，审核附录始终保留在报告末尾。
+逐步模式用唯一的 summary marker 标记可更新摘要，并用唯一的 append marker 标记模块插入位置。每轮只更新摘要区并在 append marker 前新增一个模块；已有整体问题区及已追加模块正文保持不变，审核附录始终保留在报告末尾。
 
 ## 提取器
 
