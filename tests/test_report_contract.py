@@ -368,62 +368,72 @@ class ReportContractTests(unittest.TestCase):
             ("规范化版本", "manifest.normalization_schema"),
             ("报告版本", "REPORT_SCHEMA"),
         )
+        valid_condition = r"(?:全部一致|完全一致|均匹配)"
+        reuse_action = (
+            r"(?:(?<!不)(?<!不得)读取|(?<!不)(?<!不得)(?<!参与)复用)"
+        )
+        invalid_condition = r"(?:缺失|不一致|不匹配)"
+        invalid_action = r"(?:停止|不读取|不得读取|不得复用|不参与复用)"
+        valid_reuse_pattern = (
+            rf"(?s){valid_condition}.{{0,240}}{reuse_action}"
+        )
+        invalid_reuse_pattern = (
+            rf"(?s)(?:{invalid_condition}.{{0,240}}{invalid_action}|"
+            rf"{invalid_action}.{{0,240}}{invalid_condition})"
+        )
 
-        self.assertRegex(direct_rules, r"(?s)报告.{0,80}记录")
         for field, baseline in identity_baselines:
             field_pattern = re.escape(field)
             baseline_pattern = re.escape(baseline)
             with self.subTest(mode="direct", field=field):
                 self.assertRegex(
                     direct_rules,
-                    rf"(?s)报告.{{0,80}}记录.{{0,600}}(?:"
-                    rf"{field_pattern}.{{0,180}}{baseline_pattern}|"
+                    rf"(?s)(?:{field_pattern}.{{0,180}}{baseline_pattern}|"
                     rf"{baseline_pattern}.{{0,180}}{field_pattern})",
                 )
-        self.assertRegex(
-            direct_rules,
-            r"(?s)(?:一致|匹配).{0,240}(?:复用|读取(?:并返回)?(?:已有|现有)?报告)",
-        )
+        with self.subTest(mode="direct", condition="valid"):
+            self.assertRegex(direct_rules, valid_reuse_pattern)
+        with self.subTest(mode="direct", condition="invalid"):
+            self.assertRegex(direct_rules, invalid_reuse_pattern)
 
         for filename in ("_review-plan.md", "_findings-log.md", "PRD-review.md"):
             with self.subTest(mode="progressive", filename=filename):
                 self.assertIn(filename, progressive_rules)
-        self.assertIn("三处记录", progressive_rules)
         for field, baseline in identity_baselines:
             field_pattern = re.escape(field)
             baseline_pattern = re.escape(baseline)
             with self.subTest(mode="progressive", field=field):
                 self.assertRegex(
                     progressive_rules,
-                    rf"(?s)三处记录.{{0,800}}(?:"
-                    rf"{field_pattern}.{{0,240}}{baseline_pattern}|"
+                    rf"(?s)(?:{field_pattern}.{{0,240}}{baseline_pattern}|"
                     rf"{baseline_pattern}.{{0,240}}{field_pattern})",
                 )
-        self.assertRegex(
-            progressive_rules,
-            r"(?s)三处记录.{0,800}(?:校验|验证|一致|匹配)",
-        )
+        with self.subTest(mode="progressive", condition="valid"):
+            self.assertRegex(progressive_rules, valid_reuse_pattern)
+        with self.subTest(mode="progressive", condition="invalid"):
+            self.assertRegex(progressive_rules, invalid_reuse_pattern)
 
         isolation_rules = section(
             self.skill,
             "## 3. 选择审核范围与模式",
             "## 6. 交付前检查",
         )
-        isolation_tokens = (
-            "<SOURCE_DIR>/direct",
-            "<SOURCE_DIR>/progressive",
-            r"reports-r\*",
-            "旧版|其他版本",
-            "不读取|不参与复用|不得复用",
+        for legacy_dir in ("<SOURCE_DIR>/direct", "<SOURCE_DIR>/progressive"):
+            legacy_pattern = re.escape(legacy_dir)
+            with self.subTest(legacy_dir=legacy_dir):
+                self.assertRegex(
+                    isolation_rules,
+                    rf"(?s)(?:{legacy_pattern}.{{0,240}}{invalid_action}|"
+                    rf"{invalid_action}.{{0,240}}{legacy_pattern})",
+                )
+        other_report_versions = (
+            r"(?:(?:旧版|其他版本).{0,160}reports-r\*|"
+            r"reports-r\*.{0,160}(?:旧版|其他版本))"
         )
-        for token_pattern in isolation_tokens:
-            with self.subTest(isolation_token=token_pattern):
-                self.assertRegex(isolation_rules, token_pattern)
         self.assertRegex(
             isolation_rules,
-            r"(?s)(?:(?:旧版|其他版本).{0,240}reports-r\*|"
-            r"reports-r\*.{0,240}(?:旧版|其他版本))"
-            r".{0,240}(?:不读取|不参与复用|不得复用)",
+            rf"(?s)(?:{other_report_versions}.{{0,240}}{invalid_action}|"
+            rf"{invalid_action}.{{0,240}}{other_report_versions})",
         )
 
     def test_unreadable_report_puts_conclusion_before_versioned_appendix(self) -> None:
