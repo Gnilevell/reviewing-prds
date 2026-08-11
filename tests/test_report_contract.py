@@ -239,6 +239,7 @@ MODULE_VALUE_PATTERN = re.compile(
     r"^(?:M[1-8]|X[1-6])(?:(?:\s*[｜|]\s*|\s+)\S.*)?$"
 )
 JUDGMENT_PREFIXES = ("事实｜", "[待确认] 推断｜")
+AMENDMENT_BASIS_PREFIXES = ("用户明确要求｜", "证据｜")
 
 
 def valid_revision_value(field: str, value: str) -> bool:
@@ -256,6 +257,17 @@ def valid_revision_value(field: str, value: str) -> bool:
     return True
 
 
+def valid_amendment_audit(event: dict[str, str]) -> bool:
+    basis = event.get("依据", "")
+    effective_round = event.get("生效轮次", "")
+    if not basis.strip() or not effective_round.strip():
+        return False
+    return any(
+        basis.startswith(prefix) and bool(basis[len(prefix) :].strip())
+        for prefix in AMENDMENT_BASIS_PREFIXES
+    )
+
+
 def fold_findings(
     initial: dict[str, dict[str, str]],
     events: list[dict[str, str]],
@@ -266,6 +278,8 @@ def fold_findings(
     for sequence, event in enumerate(events, start=1):
         if event.get("ID") != f"A-{sequence:03d}" or event.get("事件类型") != "修订":
             raise ValueError("invalid amendment sequence or type")
+        if not valid_amendment_audit(event):
+            raise ValueError("invalid amendment audit")
         finding_id = event.get("关联 F-ID", "")
         field = event.get("变更字段", "")
         before = event.get("变更前", "")
@@ -1075,8 +1089,8 @@ class ReportContractTests(unittest.TestCase):
             "- 变更字段：<允许字段>",
             "- 变更前：<当时有效值>",
             "- 变更后：<非空新值>",
-            "- 依据：<用户明确要求或可追溯证据>",
-            "- 生效轮次：<轮次>",
+            "- 依据：<用户明确要求｜非空摘要，或证据｜非空来源定位/引文摘要>",
+            "- 生效轮次：<当前审核轮次或当前停顿点>",
         )
         self.assertIn("## 修订事件", findings_log)
         self.assertIn("### A-<连续编号>｜F-<编号>｜<变更字段>", findings_log)
@@ -1131,6 +1145,8 @@ class ReportContractTests(unittest.TestCase):
                 "变更字段": "严重度",
                 "变更前": "高",
                 "变更后": "阻断",
+                "依据": "用户明确要求｜确认该问题阻断进入实现。",
+                "生效轮次": "第 1 轮｜等待审核 M1",
             },
             {
                 "ID": "A-002",
@@ -1139,6 +1155,8 @@ class ReportContractTests(unittest.TestCase):
                 "变更字段": "模块",
                 "变更前": "M1｜背景、目标与范围",
                 "变更后": "X2｜角色—权限一致性",
+                "依据": "证据｜B-003；问题涉及角色与权限规则冲突。",
+                "生效轮次": "第 1 轮｜等待审核 M1",
             },
             {
                 "ID": "A-003",
@@ -1147,6 +1165,8 @@ class ReportContractTests(unittest.TestCase):
                 "变更字段": "确认状态",
                 "变更前": "待确认",
                 "变更后": "已确认",
+                "依据": "用户明确要求｜已确认该发现成立。",
+                "生效轮次": "第 1 轮｜等待审核 M1",
             },
         ]
         effective = fold_findings(initial, events)
@@ -1215,6 +1235,8 @@ class ReportContractTests(unittest.TestCase):
                 "变更字段": field,
                 "变更前": before,
                 "变更后": after,
+                "依据": "用户明确要求｜验证字段级修订约束。",
+                "生效轮次": "第 2 轮｜等待审核 M3",
             }
             with self.subTest(field=field, after=after):
                 with self.assertRaises(ValueError):
@@ -1236,6 +1258,8 @@ class ReportContractTests(unittest.TestCase):
                 "变更字段": field,
                 "变更前": initial["F-001"][field],
                 "变更后": after,
+                "依据": "证据｜B-001；支持本次字段修订。",
+                "生效轮次": "第 2 轮｜等待审核 M3",
             }
             with self.subTest(valid_field=field, valid_after=after):
                 effective = fold_findings(initial, [event])
@@ -1259,6 +1283,71 @@ class ReportContractTests(unittest.TestCase):
             "确认状态只允许“已确认、待确认、已解决、不采纳”",
             "判断必须以 `事实｜` 或 `[待确认] 推断｜` 开头，且前缀后正文非空",
             "非法事件不得参与归并、摘要或决策重算",
+        )
+        for rule in required_rules:
+            with self.subTest(skill_rule=rule):
+                self.assertIn(rule, progressive_rules)
+            with self.subTest(template_rule=rule):
+                self.assertIn(rule, findings_log)
+
+    def test_findings_log_requires_auditable_amendment_metadata(self) -> None:
+        initial = {"F-001": {"严重度": "高"}}
+        valid_event = {
+            "ID": "A-001",
+            "事件类型": "修订",
+            "关联 F-ID": "F-001",
+            "变更字段": "严重度",
+            "变更前": "高",
+            "变更后": "阻断",
+            "依据": "用户明确要求｜确认该问题阻断研发进入实现。",
+            "生效轮次": "第 2 轮｜等待审核 M3",
+        }
+        invalid_events = (
+            {key: value for key, value in valid_event.items() if key != "依据"},
+            {**valid_event, "依据": ""},
+            {**valid_event, "依据": "   "},
+            {**valid_event, "依据": "用户反馈｜需要提高严重度"},
+            {**valid_event, "依据": "用户明确要求｜"},
+            {**valid_event, "依据": "证据｜"},
+            {
+                key: value
+                for key, value in valid_event.items()
+                if key != "生效轮次"
+            },
+            {**valid_event, "生效轮次": ""},
+            {**valid_event, "生效轮次": "   "},
+        )
+        for event in invalid_events:
+            with self.subTest(invalid_event=event):
+                with self.assertRaises(ValueError):
+                    fold_findings(initial, [event])
+
+        valid_evidence_event = {
+            **valid_event,
+            "依据": "证据｜B-012；权限规则明确管理员不能删除已发布记录。",
+            "生效轮次": "当前停顿点：等待审核 M3",
+        }
+        for event in (valid_event, valid_evidence_event):
+            with self.subTest(valid_event=event):
+                effective = fold_findings(initial, [event])
+                self.assertEqual(effective["F-001"]["严重度"], "阻断")
+
+        progressive_rules = section(
+            self.skill,
+            "### 逐步审核",
+            "## 6. 交付前检查",
+        )
+        findings_log = section(
+            self.templates,
+            "## 4. Findings Log：`_findings-log.md`",
+            "## 不可读视觉证据的停止模板：`PRD-review.md`",
+        )
+        required_rules = (
+            "每个 A 事件必须存在“依据”和“生效轮次”",
+            "依据和生效轮次去除首尾空白后必须非空",
+            "依据只允许 `用户明确要求｜<非空摘要>` 或 `证据｜<非空来源定位/引文摘要>`",
+            "生效轮次记录当前审核轮次或当前停顿点",
+            "缺失、空值或错误前缀均停止，事件不归并",
         )
         for rule in required_rules:
             with self.subTest(skill_rule=rule):
