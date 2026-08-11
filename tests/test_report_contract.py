@@ -127,6 +127,9 @@ class ReportContractTests(unittest.TestCase):
         cls.templates = (ROOT / "references" / "report-templates.md").read_text(
             encoding="utf-8"
         )
+        cls.writing_style = (
+            ROOT / "references" / "review-writing-style.md"
+        ).read_text(encoding="utf-8")
         cls.readme = (ROOT / "README.md").read_text(encoding="utf-8")
 
     def test_report_schema_and_versioned_routing_are_documented(self) -> None:
@@ -250,10 +253,25 @@ class ReportContractTests(unittest.TestCase):
             "**当前决策**：<健康/需关注/阻断/无法评估>",
             report,
         )
-        self.assertIn(
-            "> 注：待确认是确认状态，可与阻断/高/中/低重叠，不参与严重度合计。",
-            report,
+        pending_count_rule = (
+            "待确认统计判断含 [待确认] 或确认状态为“待确认”的发现；"
+            "可与严重度重叠，不参与严重度合计。"
         )
+        self.assertIn(f"> 注：{pending_count_rule}", report)
+        self.assertIn(pending_count_rule, self.skill)
+
+        status_semantics = (
+            "当前决策只使用“可进入下一阶段、有条件进入、暂不进入、无法评估”；"
+            "整体状态使用“健康、需关注、阻断、无法评估”；"
+            "模块或跨模块状态使用“健康、需关注、阻断、不适用”"
+        )
+        self.assertIn(status_semantics, self.skill)
+        self.assertIn(status_semantics, self.writing_style)
+        for text in (self.skill, self.writing_style):
+            self.assertNotIn(
+                "“健康、需关注、阻断、不适用”只用于模块或跨模块状态",
+                text,
+            )
 
         priority_rules = (
             "列出全部阻断项",
