@@ -120,6 +120,29 @@ def assert_metadata_is_in_appendix(
             testcase.assertIn(field_token, appendix_body)
 
 
+def has_positive_match_rule(text: str) -> bool:
+    negative_markers = (
+        "不完全",
+        "并非",
+        "不能",
+        "没有",
+        "无法",
+        "不",
+        "未",
+        "非",
+    )
+    positive_action = re.compile(r"(?:复用|读取已有报告|继续)")
+
+    for match in re.finditer(r"(?:一致|匹配)", text):
+        preceding_context = text[max(0, match.start() - 20) : match.start()]
+        if any(marker in preceding_context for marker in negative_markers):
+            continue
+        following_context = text[match.end() : match.end() + 240]
+        if positive_action.search(following_context):
+            return True
+    return False
+
+
 class ReportContractTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -368,23 +391,20 @@ class ReportContractTests(unittest.TestCase):
             ("规范化版本", "manifest.normalization_schema"),
             ("报告版本", "REPORT_SCHEMA"),
         )
-        valid_condition = r"(?<!不)(?<!未)(?:一致|匹配)"
-        reuse_action = (
-            r"(?:(?<!不)(?<!不得)读取|(?<!不)(?<!不得)(?<!参与)复用)"
-        )
         invalid_condition = r"(?:缺失|不一致|不匹配)"
         invalid_action = r"(?:停止|不读取|不得读取|不得复用|不参与复用)"
         isolation_action = r"(?:不读取|不得读取|忽略该目录|跳过该目录)"
-        valid_reuse_pattern = (
-            rf"(?s){valid_condition}.{{0,240}}{reuse_action}"
-        )
         invalid_reuse_pattern = (
             rf"(?s)(?:{invalid_condition}.{{0,240}}{invalid_action}|"
             rf"{invalid_action}.{{0,240}}{invalid_condition})"
         )
-        for negative_condition in ("不一致", "不匹配", "未匹配"):
-            with self.subTest(valid_condition_guard=negative_condition):
-                self.assertIsNone(re.search(valid_condition, negative_condition))
+        for negative_rule in (
+            "字段不完全一致时读取已有报告",
+            "字段并非完全匹配时继续",
+        ):
+            with self.subTest(positive_match_guard=negative_rule):
+                self.assertFalse(has_positive_match_rule(negative_rule))
+        self.assertTrue(has_positive_match_rule("三个字段完全一致后读取已有报告"))
 
         for field, baseline in identity_baselines:
             field_pattern = re.escape(field)
@@ -396,7 +416,7 @@ class ReportContractTests(unittest.TestCase):
                     rf"{baseline_pattern}.{{0,180}}{field_pattern})",
                 )
         with self.subTest(mode="direct", condition="valid"):
-            self.assertRegex(direct_rules, valid_reuse_pattern)
+            self.assertTrue(has_positive_match_rule(direct_rules))
         with self.subTest(mode="direct", condition="invalid"):
             self.assertRegex(direct_rules, invalid_reuse_pattern)
 
@@ -413,9 +433,47 @@ class ReportContractTests(unittest.TestCase):
                     rf"{baseline_pattern}.{{0,240}}{field_pattern})",
                 )
         with self.subTest(mode="progressive", condition="valid"):
-            self.assertRegex(progressive_rules, valid_reuse_pattern)
+            self.assertTrue(has_positive_match_rule(progressive_rules))
         with self.subTest(mode="progressive", condition="invalid"):
             self.assertRegex(progressive_rules, invalid_reuse_pattern)
+
+        progressive_rule_blocks = [
+            block.strip()
+            for block in re.split(r"\n\s*\n", progressive_rules)
+            if block.strip()
+        ]
+
+        def block_has_identity_pair(
+            block: str, field: str, baseline: str
+        ) -> bool:
+            field_pattern = re.escape(field)
+            baseline_pattern = re.escape(baseline)
+            return re.search(
+                rf"(?s)(?:{field_pattern}.{{0,240}}{baseline_pattern}|"
+                rf"{baseline_pattern}.{{0,240}}{field_pattern})",
+                block,
+            ) is not None
+
+        progressive_filenames = (
+            "_review-plan.md",
+            "_findings-log.md",
+            "PRD-review.md",
+        )
+        bound_identity_blocks = [
+            block
+            for block in progressive_rule_blocks
+            if all(filename in block for filename in progressive_filenames)
+            and all(
+                block_has_identity_pair(block, field, baseline)
+                for field, baseline in identity_baselines
+            )
+            and has_positive_match_rule(block)
+        ]
+        with self.subTest(mode="progressive", binding="single_rule_block"):
+            self.assertTrue(
+                bound_identity_blocks,
+                msg="one progressive rule block must bind all files and identities",
+            )
 
         isolation_rules = section(
             self.skill,
