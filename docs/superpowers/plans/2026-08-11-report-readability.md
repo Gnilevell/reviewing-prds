@@ -330,7 +330,7 @@ git commit -m "feat: keep progressive PRD summaries current"
 ```bash
 python3 -m unittest discover -s tests -p 'test_*.py' -v
 python3 -m py_compile scripts/extract_prd.py
-python3 /Users/zhuzeyu/.codex/skills/.system/skill-creator/scripts/quick_validate.py .
+python3 "${CODEX_HOME:-$HOME/.codex}/skills/.system/skill-creator/scripts/quick_validate.py" .
 git diff --check origin/main...HEAD
 ```
 
