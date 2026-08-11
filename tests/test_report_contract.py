@@ -368,12 +368,13 @@ class ReportContractTests(unittest.TestCase):
             ("规范化版本", "manifest.normalization_schema"),
             ("报告版本", "REPORT_SCHEMA"),
         )
-        valid_condition = r"(?:全部一致|完全一致|均匹配)"
+        valid_condition = r"(?<!不)(?<!未)(?:一致|匹配)"
         reuse_action = (
             r"(?:(?<!不)(?<!不得)读取|(?<!不)(?<!不得)(?<!参与)复用)"
         )
         invalid_condition = r"(?:缺失|不一致|不匹配)"
         invalid_action = r"(?:停止|不读取|不得读取|不得复用|不参与复用)"
+        isolation_action = r"(?:不读取|不得读取|忽略该目录|跳过该目录)"
         valid_reuse_pattern = (
             rf"(?s){valid_condition}.{{0,240}}{reuse_action}"
         )
@@ -381,6 +382,9 @@ class ReportContractTests(unittest.TestCase):
             rf"(?s)(?:{invalid_condition}.{{0,240}}{invalid_action}|"
             rf"{invalid_action}.{{0,240}}{invalid_condition})"
         )
+        for negative_condition in ("不一致", "不匹配", "未匹配"):
+            with self.subTest(valid_condition_guard=negative_condition):
+                self.assertIsNone(re.search(valid_condition, negative_condition))
 
         for field, baseline in identity_baselines:
             field_pattern = re.escape(field)
@@ -423,8 +427,8 @@ class ReportContractTests(unittest.TestCase):
             with self.subTest(legacy_dir=legacy_dir):
                 self.assertRegex(
                     isolation_rules,
-                    rf"(?s)(?:{legacy_pattern}.{{0,240}}{invalid_action}|"
-                    rf"{invalid_action}.{{0,240}}{legacy_pattern})",
+                    rf"(?s)(?:{legacy_pattern}.{{0,240}}{isolation_action}|"
+                    rf"{isolation_action}.{{0,240}}{legacy_pattern})",
                 )
         other_report_versions = (
             r"(?:(?:旧版|其他版本).{0,160}reports-r\*|"
@@ -432,8 +436,8 @@ class ReportContractTests(unittest.TestCase):
         )
         self.assertRegex(
             isolation_rules,
-            rf"(?s)(?:{other_report_versions}.{{0,240}}{invalid_action}|"
-            rf"{invalid_action}.{{0,240}}{other_report_versions})",
+            rf"(?s)(?:{other_report_versions}.{{0,240}}{isolation_action}|"
+            rf"{isolation_action}.{{0,240}}{other_report_versions})",
         )
 
     def test_unreadable_report_puts_conclusion_before_versioned_appendix(self) -> None:
