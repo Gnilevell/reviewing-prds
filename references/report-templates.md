@@ -19,6 +19,7 @@
 | 审核来源 | <输入文件名> |
 | 原文哈希 | <manifest.sha256> |
 | 规范化版本 | <manifest.normalization_schema> |
+| 报告版本 | <REPORT_SCHEMA> |
 | 审核模式 | 直接报告 |
 | 复杂度 | <L1/L2/L3/L4> |
 | 审核范围 | <适用模块与明确排除项> |
@@ -71,6 +72,7 @@
 | 审核来源 | <输入文件名> |
 | 原文哈希 | <manifest.sha256> |
 | 规范化版本 | <manifest.normalization_schema> |
+| 报告版本 | <REPORT_SCHEMA> |
 | 复杂度 | <L1/L2/L3/L4> |
 | 审核模式 | 逐步审核 |
 | 原文状态 | 只读 |
@@ -101,6 +103,7 @@
 | 审核来源 | <输入文件名> |
 | 原文哈希 | <manifest.sha256> |
 | 规范化版本 | <manifest.normalization_schema> |
+| 报告版本 | <REPORT_SCHEMA> |
 | 审核模式 | 逐步审核 |
 | 复杂度 | <L1/L2/L3/L4> |
 | 审核范围 | <适用模块与明确排除项> |
@@ -212,6 +215,7 @@
 | 审核来源 | <输入文件名> |
 | 原文哈希 | <manifest.sha256> |
 | 规范化版本 | <manifest.normalization_schema> |
+| 报告版本 | <REPORT_SCHEMA> |
 | 记录方式 | 仅追加 |
 
 ## 发现记录
@@ -248,6 +252,7 @@
 | 审核来源 | <输入文件名> |
 | 原文哈希 | <manifest.sha256> |
 | 规范化版本 | <manifest.normalization_schema> |
+| 报告版本 | <REPORT_SCHEMA> |
 | 审核模式 | <直接报告/逐步审核> |
 
 ## 结论

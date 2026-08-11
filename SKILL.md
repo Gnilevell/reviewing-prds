@@ -11,7 +11,7 @@ description: Use when users ask to review, audit, or evaluate a PRD, product req
 
 单次审核只接受一个主 PRD 文件。用户提供多个 PRD 时，先停止并让用户选择当前文件，或要求逐份建立独立审核任务；不得循环写入同一审核目录，也不得暗中合并多个 PRD。参考附件只能作为当前主 PRD 的补充证据，不能作为第二个主 PRD 一并审核。
 
-从输入文件所在目录逐级向上查找，最近一个包含以下任一项的祖先视为产品工作区：`prd/`、`shaping/`、`prototype/`、`00-intake.md`、`01-product-shaping.md`。当前规范化版本为整数 `2`，令 `NORMALIZATION_SCHEMA=2`。先计算输入文件的 SHA-256，再定义目录：
+从输入文件所在目录逐级向上查找，最近一个包含以下任一项的祖先视为产品工作区：`prd/`、`shaping/`、`prototype/`、`00-intake.md`、`01-product-shaping.md`。当前规范化版本为整数 `2`，令 `NORMALIZATION_SCHEMA=2`；当前报告版本为整数 `2`，令 `REPORT_SCHEMA=2`。先计算输入文件的 SHA-256，再定义目录：
 
 - 找到工作区：`REVIEW_ROOT=<workspace>/review`
 - 未找到工作区：`REVIEW_ROOT=<input-parent>/<input-stem>-review`
@@ -19,6 +19,7 @@ description: Use when users ask to review, audit, or evaluate a PRD, product req
 - `SOURCE_KEY=<安全化 input-stem>-<sha256 前 12 位>-n<NORMALIZATION_SCHEMA>`
 - `SOURCE_DIR=<REVIEW_ROOT>/<SOURCE_KEY>`
 - `NORMALIZED=<SOURCE_DIR>/_normalized`
+- `REPORT_ROOT=<SOURCE_DIR>/reports-r<REPORT_SCHEMA>`
 
 只在 `SOURCE_DIR` 内创建规范化内容和审核产物。输入 SHA-256 或规范化版本不同，都会进入新的 `SOURCE_DIR`；不得复用或覆盖旧版本目录。升级前生成的不带 `-n<版本>` 的目录继续保留，但不再读取。不得修改、覆盖、移动或格式化输入原文。
 
@@ -88,7 +89,8 @@ PDF 的 `pdftoppm` 不属于运行时选择条件；提取器会自行定位它�
 
 - 用户显式指定“直接报告”或“逐步审核”时，始终服从用户选择。
 - 未指定时，L1/L2 使用直接报告；L3/L4 使用逐步审核。
-- 模式选定后，直接报告令 `REVIEW_DIR=<SOURCE_DIR>/direct`；逐步审核令 `REVIEW_DIR=<SOURCE_DIR>/progressive`。同一版本共享父级 `NORMALIZED`，两个模式的报告不得互相读取或覆盖。
+- 模式选定后，直接报告令 `REVIEW_DIR=<REPORT_ROOT>/direct`；逐步审核令 `REVIEW_DIR=<REPORT_ROOT>/progressive`。同一版本共享父级 `NORMALIZED`，两个模式的报告不得互相读取或覆盖。
+- 升级前的 `<SOURCE_DIR>/direct`、`<SOURCE_DIR>/progressive` 只保留，不读取，也不参与复用。旧版或其他版本的 `reports-r*` 同样只保留，不读取，也不参与复用。
 - 只审核量规判为“必需”或“建议”且与原文范围有关的内容。“不适用”不是缺陷。
 - 不因产品属于平台、交易或企业场景，就自动要求原文范围外的治理、权限、埋点或上线能力。
 
@@ -109,20 +111,45 @@ PDF 的 `pdftoppm` 不属于运行时选择条件；提取器会自行定位它�
 
 ### 直接报告
 
-只使用 `REVIEW_DIR=<SOURCE_DIR>/direct`。直接模式不得创建或读取 `_review-plan.md`、`_findings-log.md`；若该目录存在这两个文件，停止并报告目录污染，不把它们用于审核。
+只使用 `REVIEW_DIR=<REPORT_ROOT>/direct`。直接模式不得创建或读取 `_review-plan.md`、`_findings-log.md`；若该目录存在这两个文件，停止并报告目录污染，不把它们用于审核。
 
-- `REVIEW_DIR/PRD-review.md` 已存在且记录哈希与 `manifest.sha256` 一致、记录规范化版本与 `manifest.normalization_schema` 一致：默认读取并返回现有报告，不覆盖。
-- 报告已存在但记录哈希或规范化版本不一致，或缺少任一字段：默认停止并报告状态异常；不得把旧 schema 报告当作当前审核结果。只有用户显式要求重新审核时，才重新生成该模式的 `PRD-review.md`。
+按以下身份矩阵校验现有产物，不接受其他权威值：
+
+| 产物 | 原文哈希 | 规范化版本 | 报告版本 |
+| --- | --- | --- | --- |
+| `PRD-review.md` | `manifest.sha256` | `manifest.normalization_schema` | `REPORT_SCHEMA` |
+
+| 结果 | 条件 | 动作 |
+| --- | --- | --- |
+| 复用 | 三项全部匹配 | 读取现有报告 |
+| 失效 | 任一字段缺失或不匹配 | 停止，不读取 |
+
+失效时报告状态异常，不得把旧报告当作当前审核结果。只有用户显式要求重新审核时，才重新生成该模式的 `PRD-review.md`。
 - 报告不存在时，一次性写入；包含结论、复杂度与范围、模块状态、全部证据化发现和待确认项。
 
 ### 逐步审核
 
-只使用 `REVIEW_DIR=<SOURCE_DIR>/progressive`。在该目录内检查 `_review-plan.md`、`_findings-log.md`、`PRD-review.md` 的状态；不得读取 `direct` 目录判断逐步进度：
+只使用 `REVIEW_DIR=<REPORT_ROOT>/progressive`。在该目录内检查 `_review-plan.md`、`_findings-log.md`、`PRD-review.md` 的状态；不得读取 `direct` 目录判断逐步进度。
+
+三个文件均存在时，按以下身份矩阵逐一校验，不接受其他权威值：
+
+| 产物 | 原文哈希 | 规范化版本 | 报告版本 |
+| --- | --- | --- | --- |
+| `PRD-review.md` | `manifest.sha256` | `manifest.normalization_schema` | `REPORT_SCHEMA` |
+| `_review-plan.md` | `manifest.sha256` | `manifest.normalization_schema` | `REPORT_SCHEMA` |
+| `_findings-log.md` | `manifest.sha256` | `manifest.normalization_schema` | `REPORT_SCHEMA` |
+
+| 结果 | 条件 | 动作 |
+| --- | --- | --- |
+| 复用 | 三项全部匹配 | 读取三份状态并续审 |
+| 失效 | 任一字段缺失或不匹配 | 停止，不读取 |
+
+再按文件存在状态执行：
 
 - **首次审核**：三个文件均不存在。创建三份文件；`PRD-review.md` 只写整体总检，`_findings-log.md` 记录整体发现。然后停止，等待用户确认计划与第一个模块。
-- **续审**：三个文件均存在。仅当第 1 节计算的输入哈希、`manifest.sha256` 和三处记录哈希全部一致，且 `manifest.normalization_schema` 与三处记录的规范化版本都等于 `NORMALIZATION_SCHEMA` 时继续；先完整读取 plan、log、report，再由计划状态确定当前模块，不凭对话记忆猜测进度。
+- **续审**：三个文件均存在。仅当第 1 节计算的输入哈希与 `manifest.sha256` 一致，且三份产物的身份矩阵校验结果均为“复用”时继续；先完整读取 plan、log、report，再由计划状态确定当前模块，不凭对话记忆猜测进度。
 - **状态不完整**：三个文件仅存在一部分，或缺少 `NORMALIZED/manifest.json`。立即停止，报告缺失文件；不得自动补建、覆盖或从残留内容猜测状态。
-- **同版本状态异常**：任一记录哈希与输入哈希或 `manifest.sha256` 不一致，或任一规范化版本缺失、不一致。立即停止并报告状态损坏；不得覆盖报告、日志或规范化结果。真正的新输入版本或规范化版本应由新的 `SOURCE_KEY` 进入新的 `SOURCE_DIR`。
+- **同版本状态异常**：输入哈希与 `manifest.sha256` 不一致，或任一产物身份字段失效。立即停止并报告状态损坏；不得覆盖报告、日志或规范化结果。真正的新输入版本或规范化版本应由新的 `SOURCE_KEY` 进入新的 `SOURCE_DIR`；报告版本变化则进入新的 `REPORT_ROOT`。
 
 续审时，计划中唯一“待确认”的模块是当前模块。用户确认后，每轮只审核该模块：把完整模块章节追加到 `PRD-review.md`，把新发现追加到 `_findings-log.md`，并把该模块状态更新为“已完成”。每轮只允许更新 `_review-plan.md` 的模块状态、计划状态和“当前停顿点”。
 

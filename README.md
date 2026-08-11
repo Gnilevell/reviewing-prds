@@ -58,7 +58,7 @@ Use $reviewing-prds to review this PRD and return evidence-backed findings.
 
 ## 输出
 
-如果输入位于产品工作区，结果默认写入工作区的 `review/`；独立文件写入同级 `<原文件名（不含扩展名）>-review/`。每个文件版本使用“安全化文件名 + SHA-256 前 12 位 + 规范化版本”隔离。升级后的 Skill 不会复用旧 schema 的规范化缓存或报告。
+如果输入位于产品工作区，结果默认写入工作区的 `review/`；独立文件写入同级 `<原文件名（不含扩展名）>-review/`。每个文件版本使用“安全化文件名 + SHA-256 前 12 位 + 规范化版本”隔离；报告再按独立的报告版本隔离。升级后的 Skill 不会复用旧 schema 的规范化缓存或旧版报告。
 
 ```text
 <review-root>/
@@ -69,15 +69,18 @@ Use $reviewing-prds to review this PRD and return evidence-backed findings.
     │   ├── manifest.json
     │   ├── pages/              # 需要视觉读取的 PDF 页面
     │   └── media/              # DOCX 中的嵌入图片
-    ├── direct/
-    │   └── PRD-review.md
-    └── progressive/
-        ├── PRD-review.md
-        ├── _review-plan.md
-        └── _findings-log.md
+    └── reports-r2/
+        ├── direct/
+        │   └── PRD-review.md
+        └── progressive/
+            ├── PRD-review.md
+            ├── _review-plan.md
+            └── _findings-log.md
 ```
 
-直接模式和逐步模式共享只读的规范化结果，但报告互不覆盖。输入内容变化后，新的 SHA-256 会创建新的版本目录。
+直接模式和逐步模式共享只读的规范化结果，但报告互不覆盖。输入内容变化后，新的 SHA-256 会创建新的来源目录；报告格式变化后，新的报告版本会创建新的 `reports-r<版本>` 目录。
+
+复用报告时同时校验原文哈希、规范化版本和报告版本。三项全部匹配才读取现有报告或续审；任一字段缺失或不匹配就停止，不读取该产物。旧的 `<source-dir>/direct`、`<source-dir>/progressive` 和其他 `reports-r*` 目录只保留，不参与复用。
 
 ## 提取器
 
