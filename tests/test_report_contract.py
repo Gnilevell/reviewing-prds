@@ -304,6 +304,11 @@ def fold_findings(
     initial: dict[str, dict[str, str]],
     events: list[dict[str, str]],
 ) -> dict[str, dict[str, str]]:
+    if any(
+        fields.get("确认状态") not in ACTIVE_FINDING_STATUSES
+        for fields in initial.values()
+    ):
+        raise ValueError("invalid initial finding status")
     effective = {
         finding_id: fields.copy() for finding_id, fields in initial.items()
     }
@@ -1362,7 +1367,7 @@ class ReportContractTests(unittest.TestCase):
             "严重度只允许“阻断、高、中、低”",
             "模块编号只允许 M1-M8 或 X1-X6",
             "问题类型只允许“矛盾、缺失、歧义、不可测试、不可实现、可读性、范围待确认”",
-            "确认状态只允许“已确认、待确认、已解决、不采纳”",
+            "A 事件的确认状态变更后只允许“已确认、待确认、已解决、不采纳”",
             "判断必须以 `事实｜` 或 `[待确认] 推断｜` 开头，且前缀后正文非空",
             "非法事件不得参与归并、摘要或决策重算",
         )
@@ -1373,7 +1378,7 @@ class ReportContractTests(unittest.TestCase):
                 self.assertIn(rule, findings_log)
 
     def test_findings_log_requires_auditable_amendment_metadata(self) -> None:
-        initial = {"F-001": {"严重度": "高"}}
+        initial = {"F-001": {"严重度": "高", "确认状态": "已确认"}}
         valid_event = {
             "ID": "A-001",
             "事件类型": "修订",
@@ -1571,21 +1576,44 @@ class ReportContractTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             fold_findings(initial, [rejected_without_user_authority])
 
-        nonactive_pending = {
+        historical_initial = {
             "F-002": {
                 "严重度": "高",
                 "模块": "X6｜可实现、可测试与可追踪性",
                 "判断": "[待确认] 推断｜仍保留历史待确认文本。",
-                "确认状态": "已解决",
+                "确认状态": "待确认",
             },
             "F-003": {
                 "严重度": "中",
                 "模块": "M8｜验收、上线、运营与风险",
-                "判断": "事实｜风险已由用户明确接受。",
-                "确认状态": "不采纳",
+                "判断": "事实｜需要核对该发现是否属于当前范围。",
+                "确认状态": "已确认",
             },
         }
-        nonactive_summary = summarize_effective_findings(nonactive_pending)
+        disposition_events = [
+            {
+                "ID": "A-001",
+                "事件类型": "修订",
+                "关联 F-ID": "F-002",
+                "变更字段": "确认状态",
+                "变更前": "待确认",
+                "变更后": "已解决",
+                "依据": "证据｜B-030；已补充可追踪性规则与验收条件。",
+                "生效轮次": "第 4 轮｜等待审核 M8",
+            },
+            {
+                "ID": "A-002",
+                "事件类型": "修订",
+                "关联 F-ID": "F-003",
+                "变更字段": "确认状态",
+                "变更前": "已确认",
+                "变更后": "不采纳",
+                "依据": "用户明确要求｜该发现不适用，不属于当前版本范围。",
+                "生效轮次": "第 4 轮｜等待审核 M8",
+            },
+        ]
+        nonactive_effective = fold_findings(historical_initial, disposition_events)
+        nonactive_summary = summarize_effective_findings(nonactive_effective)
         self.assertEqual(nonactive_summary["pending_count"], 0)
         self.assertEqual(
             nonactive_summary["decision"],
@@ -1670,10 +1698,81 @@ class ReportContractTests(unittest.TestCase):
         self.assertIn("不采纳不表示接受成立风险", self.rubric)
         self.assertIn("接受或延期成立风险时仍保留为活动发现", self.readme)
 
+    def test_initial_findings_must_be_active_and_dispositions_require_amendments(
+        self,
+    ) -> None:
+        for initial_status in ("已解决", "不采纳"):
+            invalid_initial = {
+                "F-001": {
+                    "严重度": "阻断",
+                    "模块": "M5｜业务规则、状态与异常",
+                    "判断": "事实｜核心失败恢复规则缺失。",
+                    "确认状态": initial_status,
+                }
+            }
+            with self.subTest(initial_status=initial_status):
+                with self.assertRaises(ValueError):
+                    fold_findings(invalid_initial, [])
+
+        direct = section(
+            self.templates,
+            "## 1. 直接报告：`PRD-review.md`",
+            "## 2. 逐步审核计划：`_review-plan.md`",
+        )
+        progressive_initial = section(
+            self.templates,
+            "逐步模式初始化 `PRD-review.md`",
+            "## 3. 模块追加",
+        )
+        progressive_module = section(
+            self.templates,
+            "## 3. 模块追加",
+            "## 4. Findings Log：`_findings-log.md`",
+        )
+        findings_log = section(
+            self.templates,
+            "## 4. Findings Log：`_findings-log.md`",
+            "## 不可读视觉证据的停止模板：`PRD-review.md`",
+        )
+        for template_name, template in (
+            ("direct", direct),
+            ("progressive_initial", progressive_initial),
+            ("progressive_module", progressive_module),
+            ("findings_log", findings_log),
+        ):
+            with self.subTest(template=template_name):
+                self.assertIn("确认状态：<已确认/待确认>", template)
+                self.assertNotIn(
+                    "确认状态：<已确认/待确认/已解决/不采纳>", template
+                )
+
+        self.assertIn("**处置统计**：已解决 0；不采纳 0", direct)
+        self.assertNotIn(
+            "**处置统计**：已解决 <数量>；不采纳 <数量>", direct
+        )
+
+        runtime_rules = (
+            "新建 F 记录的确认状态只允许“已确认”或“待确认”",
+            "“已解决”和“不采纳”只能由通过全部校验的 A-ID 修订事件产生",
+            "任何初始 F 记录的确认状态为“已解决”或“不采纳”",
+            "视为状态损坏，立即停止，不归并、不读取审核内容且不写文件",
+            "direct 没有 A-ID 日志，不得直接生成“已解决”或“不采纳”",
+            "改用 progressive 记录处置，或更新 PRD 后按新 SHA 重新审核",
+        )
+        for rule in runtime_rules:
+            with self.subTest(skill_rule=rule):
+                self.assertIn(rule, self.skill)
+            with self.subTest(template_rule=rule):
+                self.assertIn(rule, self.templates)
+
+        self.assertIn("初始发现只能是活动发现", self.rubric)
+        self.assertIn("初始 F 记录只能是已确认或待确认", self.readme)
+        self.assertIn("新建发现不得直接标为已解决或不采纳", self.writing_style)
+
     def test_activity_and_disposition_contract_is_visible_in_reports(self) -> None:
         activity_rows = (
             "| 已确认、待确认 | 活动 | 参与活动风险计数、优先项、活动问题数、待确认计数和当前决策 |",
-            "| 已解决、不采纳 | 非活动 | 不参与上述计算；F 记录与 A 修订记录永久保留 |",
+            "| 已解决、不采纳 | 非活动 | 只能由有效 A-ID 修订事件产生；不参与上述计算，F 记录与 A 修订记录永久保留 |",
         )
         decision_rows = (
             "| 2 | 至少存在 1 个活动阻断发现 | 暂不进入 | 阻断 |",
@@ -1700,11 +1799,12 @@ class ReportContractTests(unittest.TestCase):
             "逐步模式初始化 `PRD-review.md`",
             "## 3. 模块追加",
         )
+        self.assertIn("**处置统计**：已解决 0；不采纳 0", direct)
+        self.assertIn(
+            "**处置统计**：已解决 <数量>；不采纳 <数量>", progressive
+        )
         for target_name, target in (("direct", direct), ("progressive", progressive)):
             with self.subTest(report=target_name):
-                self.assertIn(
-                    "**处置统计**：已解决 <数量>；不采纳 <数量>", target
-                )
                 self.assertIn(
                     "| 模块 | 适用性 | 状态 | 活动问题数 | 结论 |", target
                 )
