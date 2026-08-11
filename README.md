@@ -70,7 +70,7 @@ Use $reviewing-prds to review this PRD and return evidence-backed findings.
     │   ├── manifest.json
     │   ├── pages/              # 需要视觉读取的 PDF 页面
     │   └── media/              # DOCX 中的嵌入图片
-    └── reports-r2/
+    └── reports-r3/
         ├── direct/
         │   └── PRD-review.md
         └── progressive/
@@ -85,9 +85,11 @@ Use $reviewing-prds to review this PRD and return evidence-backed findings.
 
 ### 报告阅读顺序
 
-正常报告按“决策摘要 → 优先处理 → 模块概览 → 详细问题 → 待确认事项 → 审核附录”组织。首屏先给是否可进入下一阶段、风险数量和优先动作；原文哈希、schema、审核模式等技术信息集中放在末尾附录。每条详细问题依次呈现问题、证据、影响、修改建议、可直接采用的修订文本和跟踪信息。
+正常报告按“决策摘要 → 优先处理 → 模块概览 → 详细问题 → 待确认事项 → 审核附录”组织。首屏显式给出当前决策、整体状态、风险数量和优先动作；原文哈希、schema、审核模式等技术信息集中放在末尾附录。每条详细问题依次呈现问题、证据、影响、修改建议、可直接采用的修订文本和跟踪信息。
 
-逐步模式用唯一的 summary marker 标记可更新摘要，并用唯一的 append marker 标记模块插入位置。每轮只更新摘要区并在 append marker 前新增一个模块；已有整体问题区及已追加模块正文保持不变，审核附录始终保留在报告末尾。
+逐步模式用唯一的 summary marker 标记可更新摘要，并用唯一的 append marker 标记模块或修订记录的插入位置。当前停顿点只出现在可更新摘要内；模块“本轮停顿”保留历史。每轮从 Findings Log 的有效发现重算摘要，已有整体问题区和已追加正文保持不变。用户在进行中要求修订前文时，以 append-only A-ID 事件记录变更，不改旧发现或旧模块；完成态需要修订时，应更新 PRD 并以新 SHA 重新审核。
+
+结构识别会忽略 fenced code 和 Markdown 引用中的同名 H2、marker 或审核信息表行。原文多行引文和可直接采用的修订文本逐行使用 `> `，避免用户内容被当作报告控制语法。
 
 ## 提取器
 

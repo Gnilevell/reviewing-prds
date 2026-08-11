@@ -120,14 +120,130 @@ def assert_metadata_is_in_appendix(
             testcase.assertIn(field_token, appendix_body)
 
 
+def markdown_control_lines(text: str) -> list[str]:
+    lines: list[str] = []
+    fence_character: str | None = None
+    fence_length = 0
+    for line in text.splitlines():
+        fence_match = re.match(r"^ {0,3}(`{3,}|~{3,})", line)
+        if fence_match is not None:
+            token = fence_match.group(1)
+            if fence_character is None:
+                fence_character = token[0]
+                fence_length = len(token)
+            elif token[0] == fence_character and len(token) >= fence_length:
+                fence_character = None
+                fence_length = 0
+            continue
+        if fence_character is not None or re.match(r"^ {0,3}>", line):
+            continue
+        lines.append(line)
+    return lines
+
+
+def top_level_h2_headings(report: str) -> list[str]:
+    return [
+        line
+        for line in markdown_control_lines(report)
+        if re.fullmatch(r"## (?!#).+", line)
+    ]
+
+
+def audit_information(report: str) -> dict[str, list[str]]:
+    current_h2 = ""
+    current_h3 = ""
+    values: dict[str, list[str]] = {}
+    for line in markdown_control_lines(report):
+        h2_match = re.fullmatch(r"## (?!#)(.+)", line)
+        if h2_match is not None:
+            current_h2 = h2_match.group(1)
+            current_h3 = ""
+            continue
+        h3_match = re.fullmatch(r"### (?!#)(.+)", line)
+        if h3_match is not None:
+            current_h3 = h3_match.group(1)
+            continue
+        if (current_h2, current_h3) != ("审核附录", "审核信息"):
+            continue
+        row_match = re.fullmatch(r"\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|", line)
+        if row_match is None:
+            continue
+        field, value = (cell.strip() for cell in row_match.groups())
+        if field in {"字段", "---"}:
+            continue
+        values.setdefault(field, []).append(value)
+    return values
+
+
 def report_matches_type(
     report: str,
     expected_mode: str,
     expected_h2_headings: tuple[str, ...],
 ) -> bool:
-    modes = re.findall(r"(?m)^\| 审核模式 \|\s*([^|]+?)\s*\|$", report)
-    headings = re.findall(r"(?m)^## [^\n]+$", report)
-    return modes == [expected_mode] and headings == list(expected_h2_headings)
+    audit = audit_information(report)
+    identity_fields = ("原文哈希", "规范化版本", "报告版本")
+    return (
+        audit.get("审核模式") == [expected_mode]
+        and all(len(audit.get(field, [])) == 1 for field in identity_fields)
+        and top_level_h2_headings(report) == list(expected_h2_headings)
+    )
+
+
+def control_marker_count(report: str, marker: str) -> int:
+    return sum(line == marker for line in markdown_control_lines(report))
+
+
+def derive_decision(
+    *,
+    cannot_evaluate: bool,
+    severities: tuple[str, ...],
+    pending_count: int,
+) -> tuple[str, str]:
+    if cannot_evaluate:
+        return "无法评估", "无法评估"
+    if "阻断" in severities:
+        return "暂不进入", "阻断"
+    if "高" in severities or pending_count > 0:
+        return "有条件进入", "需关注"
+    if any(severity in {"中", "低"} for severity in severities):
+        return "可进入下一阶段", "需关注"
+    return "可进入下一阶段", "健康"
+
+
+ALLOWED_REVISION_FIELDS = {
+    "严重度",
+    "模块",
+    "问题类型",
+    "来源定位",
+    "原文/全文未见",
+    "判断",
+    "影响角色",
+    "建议",
+    "建议文本",
+    "确认状态",
+}
+
+
+def fold_findings(
+    initial: dict[str, dict[str, str]],
+    events: list[dict[str, str]],
+) -> dict[str, dict[str, str]]:
+    effective = {
+        finding_id: fields.copy() for finding_id, fields in initial.items()
+    }
+    for sequence, event in enumerate(events, start=1):
+        if event.get("ID") != f"A-{sequence:03d}" or event.get("事件类型") != "修订":
+            raise ValueError("invalid amendment sequence or type")
+        finding_id = event.get("关联 F-ID", "")
+        field = event.get("变更字段", "")
+        before = event.get("变更前", "")
+        after = event.get("变更后", "")
+        if finding_id not in effective or field not in ALLOWED_REVISION_FIELDS:
+            raise ValueError("invalid target")
+        if effective[finding_id].get(field) != before or not after:
+            raise ValueError("invalid amendment value")
+        effective[finding_id][field] = after
+    return effective
 
 
 class ReportContractTests(unittest.TestCase):
@@ -191,7 +307,7 @@ class ReportContractTests(unittest.TestCase):
     def test_report_schema_and_versioned_routing_are_documented(self) -> None:
         required_routing = (
             "NORMALIZATION_SCHEMA=2",
-            "REPORT_SCHEMA=2",
+            "REPORT_SCHEMA=3",
             "REPORT_ROOT=<SOURCE_DIR>/reports-r<REPORT_SCHEMA>",
             "REVIEW_DIR=<REPORT_ROOT>/direct",
             "REVIEW_DIR=<REPORT_ROOT>/progressive",
@@ -258,7 +374,7 @@ class ReportContractTests(unittest.TestCase):
             with self.subTest(findings_log_field=field):
                 self.assertIn(field, findings_log)
 
-        self.assertRegex(self.readme, r"(?m)^\s*[├└]── reports-r2/$")
+        self.assertRegex(self.readme, r"(?m)^\s*[├└]── reports-r3/$")
 
     def test_direct_report_orders_reader_first_sections_and_counts_risks(self) -> None:
         direct = section(
@@ -362,6 +478,10 @@ class ReportContractTests(unittest.TestCase):
             "**当前决策**：<可进入下一阶段/有条件进入/暂不进入/无法评估>",
             report,
         )
+        self.assertIn(
+            "**整体状态**：<健康/需关注/阻断/无法评估>",
+            report,
+        )
         self.assertNotIn(
             "**当前决策**：<健康/需关注/阻断/无法评估>",
             report,
@@ -398,6 +518,50 @@ class ReportContractTests(unittest.TestCase):
         for rule in empty_state_rules:
             with self.subTest(empty_state=rule):
                 self.assertIn(rule, direct)
+
+    def test_shared_decision_table_covers_every_branch_in_priority_order(self) -> None:
+        decision_table_lines = (
+            "| 1 | 必要证据不可读，或必要输入缺失导致整体无法判断 | 无法评估 | 无法评估 |",
+            "| 2 | 至少存在 1 个阻断发现 | 暂不进入 | 阻断 |",
+            "| 3 | 至少存在 1 个高风险发现，或待确认数大于 0 | 有条件进入 | 需关注 |",
+            "| 4 | 不满足以上条件，但至少存在 1 个中或低风险发现 | 可进入下一阶段 | 需关注 |",
+            "| 5 | 完全没有有效发现 | 可进入下一阶段 | 健康 |",
+        )
+        shared_rules = (
+            "按表格从上到下取首个命中分支",
+            "阻断优先于高风险和待确认",
+            "direct 报告和 progressive 初始化及每轮更新都从全量有效发现重算",
+        )
+        for target_name, target in (("rubric", self.rubric), ("skill", self.skill)):
+            for line in decision_table_lines:
+                with self.subTest(target=target_name, decision_row=line):
+                    self.assertIn(line, target)
+            for rule in shared_rules:
+                with self.subTest(target=target_name, decision_rule=rule):
+                    self.assertIn(rule, target)
+
+        cases = (
+            (True, ("阻断", "高"), 2, ("无法评估", "无法评估")),
+            (False, ("阻断", "高"), 2, ("暂不进入", "阻断")),
+            (False, ("高",), 0, ("有条件进入", "需关注")),
+            (False, (), 1, ("有条件进入", "需关注")),
+            (False, ("中", "低"), 0, ("可进入下一阶段", "需关注")),
+            (False, (), 0, ("可进入下一阶段", "健康")),
+        )
+        for cannot_evaluate, severities, pending_count, expected in cases:
+            with self.subTest(
+                cannot_evaluate=cannot_evaluate,
+                severities=severities,
+                pending_count=pending_count,
+            ):
+                self.assertEqual(
+                    derive_decision(
+                        cannot_evaluate=cannot_evaluate,
+                        severities=severities,
+                        pending_count=pending_count,
+                    ),
+                    expected,
+                )
 
     def test_detailed_finding_uses_natural_labels_and_retains_traceability(self) -> None:
         direct = section(
@@ -482,6 +646,30 @@ class ReportContractTests(unittest.TestCase):
         )
         self.assertIn("只允许替换两个标记之间的内容", self.skill)
 
+    def test_progressive_has_one_mutable_current_stop_point(self) -> None:
+        start_marker = "<!-- review-summary:start -->"
+        end_marker = "<!-- review-summary:end -->"
+        progressive_template = section(
+            self.templates,
+            "逐步模式初始化 `PRD-review.md`",
+            "## 3. 模块追加",
+        )
+        report = section(progressive_template, "# <PRD 名称>审核报告", "```")
+        summary = section(report, start_marker, end_marker)
+
+        self.assertEqual(report.count("**当前停顿点**："), 1)
+        self.assertIn("**当前停顿点**：<当前等待动作>", summary)
+        self.assertNotIn("### 下一步", report)
+        self.assertNotIn("等待确认后审核：<第一个适用模块>", report)
+        self.assertIn("### 本轮停顿", section(self.templates, "## 3. 模块追加"))
+        for rule in (
+            "当前停顿点只存在于 summary marker 内的决策摘要",
+            "每轮随摘要替换为最新值",
+            "模块中的“本轮停顿”只保留历史轮次记录",
+        ):
+            with self.subTest(stop_point_rule=rule):
+                self.assertIn(rule, self.skill)
+
     def test_progressive_module_append_marker_preserves_confirmed_content(self) -> None:
         start_marker = "<!-- review-summary:start -->"
         end_marker = "<!-- review-summary:end -->"
@@ -538,7 +726,11 @@ class ReportContractTests(unittest.TestCase):
         finding_start = "### F-001｜<严重度>｜<问题短标题>"
 
         self.assertIn(finding_start, progressive_report)
-        finding = section(progressive_report, finding_start, "### 下一步")
+        finding = section(
+            progressive_report,
+            finding_start,
+            "<!-- module-append-here -->",
+        )
         title = finding.splitlines()[0]
         self.assertIn("F-001", title)
         self.assertIn("<严重度>", title)
@@ -634,23 +826,23 @@ class ReportContractTests(unittest.TestCase):
             "## 6. 交付前检查",
         )
         required_algorithm = (
-            "首次三份文件写入后，以及每轮模块处理后",
+            "首次三份文件写入后，以及每轮模块处理或修订事件后",
             "有新发现时先追加到 `_findings-log.md`；无新发现也必须执行核对",
             "从头读取完整 `_findings-log.md`",
             "不得用本轮增量或对话记忆代替全量重算",
             "| 核对项 | 从 `_findings-log.md` 全量重算 | 必须一致的报告位置 |",
-            "| 严重度计数 | 每个 F-ID 只计一次，按记录严重度统计阻断、高、中、低 "
+            "| 严重度计数 | 每个 F-ID 只计一次，按有效严重度统计阻断、高、中、低 "
             "| 决策摘要风险计数 |",
-            "| 待确认计数 | 判断含 `[待确认]` 或当前确认状态为“待确认”的发现数 "
+            "| 待确认计数 | 有效判断含 `[待确认]` 或有效确认状态为“待确认”的发现数 "
             "| 决策摘要待确认计数 |",
             "| 优先项 | 全部阻断；高风险按影响范围→依赖阻塞程度→处理紧迫度"
             "补到至少 3 项 | 决策摘要优先处理 |",
-            "| M1-M8 模块发现数 | 每个 F-ID 只计一次，按记录中的 M1-M8 模块归组 "
-            "| 模块概览对应 M 行的问题数及对应追加模块正文中跟踪信息模块为该 M# 的"
-            "发现块数 |",
-            "| X1-X6 跨模块发现数 | 每个 F-ID 只计一次，按记录中的 X1-X6 维度归组 "
-            "| 模块概览对应 X 行的问题数；初始“整体问题”区 X 发现块数 + 后续各模块"
-            "正文中跟踪信息模块为 X# 的发现块数 |",
+            "| M1-M8 模块发现数 | 每个 F-ID 只计一次，按有效 M1-M8 模块归组 "
+            "| 模块概览对应 M 行的问题数；正文与修订记录可追溯该有效归组 |",
+            "| X1-X6 跨模块发现数 | 每个 F-ID 只计一次，按有效 X1-X6 维度归组 "
+            "| 模块概览对应 X 行的问题数；正文与修订记录可追溯该有效归组 |",
+            "| 当前决策与整体状态 | 用全部有效发现和不可评估条件执行第 4 节确定决策表 "
+            "| 决策摘要当前决策与整体状态 |",
             "任一数值、优先项或模块归组不一致时立即停止并报告漂移",
             "不得继续写下一轮",
         )
@@ -664,14 +856,13 @@ class ReportContractTests(unittest.TestCase):
             "## 3. 模块追加",
         )
         split_mapping_rules = (
-            "M1-M8 发现数匹配模块概览对应 M 行的问题数及对应追加模块正文中 tracking "
-            "模块为该 M# 的发现数",
+            "没有模块修订事件时，M1-M8 与 X1-X6 发现数匹配正文 tracking 模块和模块概览",
             "初始化阶段发现的 X1-X6 写入“整体问题”区",
             "后续轮次新增的 X1-X6 随发现轮次写入当前模块的“详细问题”",
             "其“跟踪信息”的模块填写 X#",
-            "X1-X6 总数等于初始“整体问题”区 X 发现数加后续各模块正文 tracking "
-            "模块为 X# 的发现数",
-            "模块概览对应 X 行的问题数匹配该总数",
+            "存在模块修订事件时，旧正文 tracking 保持不变",
+            "模块概览按有效模块归组",
+            "主报告修订记录解释旧值与新值",
         )
         for target_name, target in (
             ("progressive rules", progressive_rules),
@@ -702,11 +893,19 @@ class ReportContractTests(unittest.TestCase):
             "模块：<X 编号与跨模块维度>",
             "模块：X1｜初始跨模块发现",
         )
-        initial_overall = section(report, "## 整体问题", "### 下一步").encode()
+        overall_start = report.index("## 整体问题")
+        overall_end = report.index(append_marker, overall_start)
+        initial_overall = report[overall_start:overall_end].encode()
 
-        def replace_summary(text: str, round_name: str, x_count: int) -> str:
+        def replace_summary(
+            text: str,
+            round_name: str,
+            x_count: int,
+            current_stop: str,
+        ) -> str:
             replacement = (
                 f"\n## 决策摘要\n\n{round_name}\n\n"
+                f"**当前停顿点**：{current_stop}\n\n"
                 "## 优先处理\n\n无\n\n"
                 f"## 模块概览\n\n| 维度 | 问题数 |\n| --- | --- |\n"
                 f"| X1-X6 | {x_count} |\n"
@@ -716,7 +915,7 @@ class ReportContractTests(unittest.TestCase):
             return text[:start] + replacement + text[end:]
 
         module_a = "\n## 1. M1｜模块 A\n\nA-BYTE-SENTINEL\n"
-        round_one = replace_summary(report, "round-one", 1)
+        round_one = replace_summary(report, "round-one", 1, "等待确认 M2")
         round_one = round_one.replace(
             append_marker,
             module_a + append_marker,
@@ -732,7 +931,12 @@ class ReportContractTests(unittest.TestCase):
             "### 详细问题\n\n#### F-002｜高｜第二轮跨模块发现\n\n"
             "**跟踪信息**\n\n模块：X2｜跨模块一致性\n"
         )
-        round_two = replace_summary(round_one, "round-two", 2)
+        round_two = replace_summary(
+            round_one,
+            "round-two",
+            2,
+            "全部适用模块审核完成",
+        )
         round_two = round_two.replace(
             append_marker,
             module_b + append_marker,
@@ -744,10 +948,10 @@ class ReportContractTests(unittest.TestCase):
             preserved_start : preserved_start + len(module_a)
         ].encode()
         self.assertEqual(preserved_bytes, module_a_bytes)
-        self.assertEqual(
-            section(round_two, "## 整体问题", "### 下一步").encode(),
-            initial_overall,
-        )
+        initial_region_after_rounds = round_two[
+            round_two.index("## 整体问题") : round_two.index(module_a)
+        ].encode()
+        self.assertEqual(initial_region_after_rounds, initial_overall)
         module_region = round_two[
             round_two.index(module_a) : round_two.index(append_marker)
         ]
@@ -758,6 +962,9 @@ class ReportContractTests(unittest.TestCase):
         self.assertEqual(initial_x_count + later_x_count, 2)
         updated_summary = section(round_two, start_marker, end_marker)
         self.assertIn("| X1-X6 | 2 |", updated_summary)
+        self.assertIn("**当前停顿点**：全部适用模块审核完成", updated_summary)
+        self.assertEqual(round_two.count("**当前停顿点**："), 1)
+        self.assertNotIn("等待确认后审核：<第一个适用模块>", round_two)
         self.assertLess(round_two.index(module_a), round_two.index(module_b))
         self.assertEqual(round_two.count(start_marker), 1)
         self.assertEqual(round_two.count(end_marker), 1)
@@ -803,13 +1010,140 @@ class ReportContractTests(unittest.TestCase):
         completion_heading = "## 审核完成结论"
         append_marker = "<!-- module-append-here -->"
         self.assertEqual(module_template.count(completion_heading), 1)
-        self.assertEqual(module_template.count(append_marker), 1)
-        if completion_heading in module_template and append_marker in module_template:
+        completion_template = section(
+            module_template,
+            completion_heading,
+            "计划进行中的独立修订动作",
+        )
+        self.assertEqual(completion_template.count(append_marker), 1)
+        if completion_heading in completion_template and append_marker in completion_template:
             self.assertLess(
-                module_template.index(completion_heading),
-                module_template.index(append_marker),
+                completion_template.index(completion_heading),
+                completion_template.index(append_marker),
                 msg="the final-round conclusion must be inserted before the marker",
             )
+
+    def test_findings_log_folds_append_only_general_revision_events(self) -> None:
+        findings_log = section(
+            self.templates,
+            "## 4. Findings Log：`_findings-log.md`",
+            "## 不可读视觉证据的停止模板：`PRD-review.md`",
+        )
+        progressive_rules = section(
+            self.skill,
+            "### 逐步审核",
+            "## 6. 交付前检查",
+        )
+        event_fields = (
+            "- ID：A-<连续编号>",
+            "- 事件类型：修订",
+            "- 关联 F-ID：F-<编号>",
+            "- 变更字段：<允许字段>",
+            "- 变更前：<当时有效值>",
+            "- 变更后：<非空新值>",
+            "- 依据：<用户明确要求或可追溯证据>",
+            "- 生效轮次：<轮次>",
+        )
+        self.assertIn("## 修订事件", findings_log)
+        self.assertIn("### A-<连续编号>｜F-<编号>｜<变更字段>", findings_log)
+        for field in event_fields:
+            with self.subTest(event_field=field):
+                self.assertIn(field, findings_log)
+        self.assertNotIn("- 状态变更：", findings_log)
+
+        revision_rules = (
+            "每个修订事件使用连续 A-ID，且一次只修改一个字段",
+            "允许字段为严重度、模块、问题类型、来源定位、原文/全文未见、判断、"
+            "影响角色、建议、建议文本、确认状态",
+            "从初始 F-ID 完整记录开始，按 A-ID 顺序覆盖得到有效发现",
+            "关联 F-ID 必须存在",
+            "变更字段必须属于允许字段",
+            "变更前必须等于当时有效值",
+            "变更后必须非空",
+            "任一校验失败时停止且不写文件",
+            "所有计数、优先项、模块归组、待确认和决策都使用归并后的有效值",
+            "先追加 `_findings-log.md` 修订事件",
+            "再经 append marker 追加一个 `## 修订记录 A-<连续编号>` 主报告块",
+            "不推进当前模块，不更改 plan 当前停顿点",
+            "最后从全量有效发现更新 summary 并停顿",
+            "计划已完成时保持只读；需要修改时要求基于更新后的 PRD 新 SHA 重新审核",
+        )
+        for rule in revision_rules:
+            with self.subTest(revision_rule=rule):
+                self.assertIn(rule, progressive_rules)
+
+        amendment_block = section(
+            self.templates,
+            "## 修订记录 A-<连续编号>",
+            "## 4. Findings Log：`_findings-log.md`",
+        )
+        for field in ("关联发现", "变更字段", "旧值", "新值", "依据"):
+            self.assertIn(f"- {field}：", amendment_block)
+        self.assertIn("<!-- module-append-here -->", amendment_block)
+
+        initial = {
+            "F-001": {
+                "严重度": "高",
+                "模块": "M1｜背景、目标与范围",
+                "确认状态": "待确认",
+            }
+        }
+        snapshot = {finding_id: fields.copy() for finding_id, fields in initial.items()}
+        events = [
+            {
+                "ID": "A-001",
+                "事件类型": "修订",
+                "关联 F-ID": "F-001",
+                "变更字段": "严重度",
+                "变更前": "高",
+                "变更后": "阻断",
+            },
+            {
+                "ID": "A-002",
+                "事件类型": "修订",
+                "关联 F-ID": "F-001",
+                "变更字段": "模块",
+                "变更前": "M1｜背景、目标与范围",
+                "变更后": "X2｜角色—权限一致性",
+            },
+            {
+                "ID": "A-003",
+                "事件类型": "修订",
+                "关联 F-ID": "F-001",
+                "变更字段": "确认状态",
+                "变更前": "待确认",
+                "变更后": "已确认",
+            },
+        ]
+        effective = fold_findings(initial, events)
+        self.assertEqual(initial, snapshot, msg="folding must not rewrite initial records")
+        self.assertEqual(
+            effective["F-001"],
+            {
+                "严重度": "阻断",
+                "模块": "X2｜角色—权限一致性",
+                "确认状态": "已确认",
+            },
+        )
+        self.assertEqual(
+            derive_decision(
+                cannot_evaluate=False,
+                severities=(effective["F-001"]["严重度"],),
+                pending_count=int(effective["F-001"]["确认状态"] == "待确认"),
+            ),
+            ("暂不进入", "阻断"),
+        )
+
+        invalid_events = (
+            {**events[0], "关联 F-ID": "F-999"},
+            {**events[0], "变更字段": "ID"},
+            {**events[0], "变更前": "低"},
+            {**events[0], "变更后": ""},
+        )
+        for event in invalid_events:
+            with self.subTest(invalid_event=event):
+                with self.assertRaises(ValueError):
+                    fold_findings(initial, [event])
 
     def test_report_reuse_validates_all_identity_fields_and_ignores_old_dirs(
         self,
@@ -1006,6 +1340,119 @@ class ReportContractTests(unittest.TestCase):
         self.assertFalse(
             report_matches_type(stopped_with_direct_heading, "停止检查", stopped_h2)
         )
+
+    def test_control_syntax_ignores_quoted_and_fenced_user_content(self) -> None:
+        direct_template = section(
+            self.templates,
+            "## 1. 直接报告：`PRD-review.md`",
+            "## 2. 逐步审核计划：`_review-plan.md`",
+        )
+        direct_report = section(direct_template, "# <PRD 名称>审核报告", "```")
+        direct_h2 = (
+            "## 决策摘要",
+            "## 优先处理",
+            "## 模块概览",
+            "## 详细问题",
+            "## 待确认事项",
+            "## 审核附录",
+        )
+        adversarial_quote = "\n".join(
+            (
+                "> ## 异常处理",
+                "> <!-- review-summary:start -->",
+                "> <!-- review-summary:end -->",
+                "> <!-- module-append-here -->",
+                "> | 审核模式 | 停止检查 |",
+            )
+        )
+        adversarial_fence = "\n".join(
+            (
+                "```md",
+                "## 异常处理",
+                "<!-- review-summary:start -->",
+                "<!-- review-summary:end -->",
+                "<!-- module-append-here -->",
+                "| 审核模式 | 停止检查 |",
+                "```",
+            )
+        )
+        direct_with_user_content = direct_report.replace(
+            "## 审核附录",
+            f"{adversarial_quote}\n\n{adversarial_fence}\n\n## 审核附录",
+            1,
+        )
+        self.assertTrue(
+            report_matches_type(direct_with_user_content, "直接报告", direct_h2)
+        )
+        self.assertEqual(audit_information(direct_with_user_content)["审核模式"], ["直接报告"])
+
+        progressive_template = section(
+            self.templates,
+            "逐步模式初始化 `PRD-review.md`",
+            "## 3. 模块追加",
+        )
+        progressive_report = section(
+            progressive_template,
+            "# <PRD 名称>审核报告",
+            "```",
+        )
+        append_marker = "<!-- module-append-here -->"
+        progressive_with_user_content = progressive_report.replace(
+            append_marker,
+            f"{adversarial_quote}\n\n{adversarial_fence}\n\n{append_marker}",
+            1,
+        )
+        for marker in (
+            "<!-- review-summary:start -->",
+            "<!-- review-summary:end -->",
+            append_marker,
+        ):
+            with self.subTest(marker=marker):
+                self.assertGreater(progressive_with_user_content.count(marker), 1)
+                self.assertEqual(control_marker_count(progressive_with_user_content, marker), 1)
+
+        type_rules = (
+            "只识别不在 fenced code 或 blockquote 中、从第 1 列开始的顶层 H2",
+            "只从“## 审核附录 > ### 审核信息”表读取审核模式与三项身份",
+        )
+        marker_rule = (
+            "summary/append marker 只识别不在 fenced code 或 blockquote 中、"
+            "从第 1 列开始的独立完整行"
+        )
+        quote_rule = (
+            "原文多行引文和“可直接采用的修订文本”的每一行都以“> ”开头"
+        )
+        for rule in type_rules:
+            with self.subTest(resource="skill", type_rule=rule):
+                self.assertIn(rule, self.skill)
+            with self.subTest(resource="template", type_rule=rule):
+                self.assertIn(rule, self.templates)
+        for resource_name, resource in (
+            ("skill", self.skill),
+            ("template", self.templates),
+            ("style", self.writing_style),
+        ):
+            with self.subTest(resource=resource_name, marker_rule=marker_rule):
+                self.assertIn(marker_rule, resource)
+            with self.subTest(resource=resource_name, quote_rule=quote_rule):
+                self.assertIn(quote_rule, resource)
+
+        finding_blocks = (
+            section(direct_template, "### F-001｜<严重度>｜<问题短标题>", "## 待确认事项"),
+            section(
+                progressive_template,
+                "### F-001｜<严重度>｜<问题短标题>",
+                "<!-- module-append-here -->",
+            ),
+            section(
+                self.templates,
+                "#### F-<连续编号>｜<严重度>｜<问题短标题>",
+                "### 本轮停顿",
+            ),
+        )
+        for finding in finding_blocks:
+            self.assertRegex(finding, r"原文/全文未见：\n\n> ")
+            self.assertRegex(finding, r"\*\*可直接采用的修订文本\*\*\n\n> ")
 
     def test_unreadable_report_puts_conclusion_before_versioned_appendix(self) -> None:
         unreadable = section(
