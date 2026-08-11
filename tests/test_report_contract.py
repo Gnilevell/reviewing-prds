@@ -553,14 +553,37 @@ class ReportContractTests(unittest.TestCase):
             "| 决策摘要待确认计数 |",
             "| 优先项 | 全部阻断；高风险按影响范围→依赖阻塞程度→处理紧迫度"
             "补到至少 3 项 | 决策摘要优先处理 |",
-            "| 模块问题数 | 每个 F-ID 只计一次，按记录模块归组 | 模块概览问题数及"
-            "对应模块正文发现块数 |",
+            "| M1-M8 模块发现数 | 每个 F-ID 只计一次，按记录中的 M1-M8 模块归组 "
+            "| 模块概览对应 M 行的问题数及对应追加模块正文发现块数 |",
+            "| X1-X6 跨模块发现数 | 每个 F-ID 只计一次，按记录中的 X1-X6 维度归组 "
+            "| 模块概览对应 X 行的问题数及初始“整体问题”发现块数 |",
             "任一数值、优先项或模块归组不一致时立即停止并报告漂移",
             "不得继续写下一轮",
         )
         for rule in required_algorithm:
             with self.subTest(rule=rule):
                 self.assertIn(rule, progressive_rules)
+
+        progressive_template = section(
+            self.templates,
+            "逐步模式初始化 `PRD-review.md`",
+            "## 3. 模块追加",
+        )
+        split_mapping_rules = (
+            "M1-M8 发现数匹配模块概览对应 M 行的问题数及对应追加模块正文",
+            "X1-X6 发现数匹配模块概览对应 X 行的问题数及初始“整体问题”区",
+            "X1-X6 发现不要求出现在追加模块正文",
+        )
+        for target_name, target in (
+            ("progressive rules", progressive_rules),
+            ("progressive template", progressive_template),
+        ):
+            for rule in split_mapping_rules:
+                with self.subTest(target=target_name, split_rule=rule):
+                    self.assertIn(rule, target)
+
+        self.assertIn("| <M 编号与名称> |", progressive_template)
+        self.assertIn("| <X 编号与名称> |", progressive_template)
 
     def test_progressive_two_round_transform_preserves_prior_module_bytes(self) -> None:
         start_marker = "<!-- review-summary:start -->"
@@ -840,11 +863,18 @@ class ReportContractTests(unittest.TestCase):
             "受影响模块使用特殊状态“无法评估”",
             "其余明确不受影响的模块继续审核",
             "只有 DOCX 全部有效审核范围受影响时，才使用五节不可读停止报告",
+            "仅五节不可读停止报告在用户未指定审核模式时默认使用 `direct`",
+            "DOCX 局部不可读仍按第 3 节复杂度选择模式：L1/L2 使用 `direct`，"
+            "L3/L4 使用 `progressive`",
         )
         for target_name, target in (("skill", self.skill), ("template", unreadable)):
             for rule in routing_rules:
                 with self.subTest(target=target_name, rule=rule):
                     self.assertIn(rule, target)
+
+        rule_six = re.search(r"(?m)^6\..*$", self.skill)
+        self.assertIsNotNone(rule_six)
+        self.assertNotRegex(rule_six.group(), r"未指定.*direct")
 
 
 if __name__ == "__main__":
