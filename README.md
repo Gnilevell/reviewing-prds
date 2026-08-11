@@ -70,7 +70,7 @@ Use $reviewing-prds to review this PRD and return evidence-backed findings.
     │   ├── manifest.json
     │   ├── pages/              # 需要视觉读取的 PDF 页面
     │   └── media/              # DOCX 中的嵌入图片
-    └── reports-r3/
+    └── reports-r2/
         ├── direct/
         │   └── PRD-review.md
         └── progressive/

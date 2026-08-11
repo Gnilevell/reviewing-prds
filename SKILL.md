@@ -11,7 +11,7 @@ description: Use when users ask to review, audit, or evaluate a PRD, product req
 
 单次审核只接受一个主 PRD 文件。用户提供多个 PRD 时，先停止并让用户选择当前文件，或要求逐份建立独立审核任务；不得循环写入同一审核目录，也不得暗中合并多个 PRD。参考附件只能作为当前主 PRD 的补充证据，不能作为第二个主 PRD 一并审核。
 
-从输入文件所在目录逐级向上查找，最近一个包含以下任一项的祖先视为产品工作区：`prd/`、`shaping/`、`prototype/`、`00-intake.md`、`01-product-shaping.md`。当前规范化版本为整数 `2`，令 `NORMALIZATION_SCHEMA=2`；当前报告版本为整数 `3`，令 `REPORT_SCHEMA=3`。先计算输入文件的 SHA-256，再定义目录：
+从输入文件所在目录逐级向上查找，最近一个包含以下任一项的祖先视为产品工作区：`prd/`、`shaping/`、`prototype/`、`00-intake.md`、`01-product-shaping.md`。当前规范化版本为整数 `2`，令 `NORMALIZATION_SCHEMA=2`；当前报告版本为整数 `2`，令 `REPORT_SCHEMA=2`。先计算输入文件的 SHA-256，再定义目录：
 
 - 找到工作区：`REVIEW_ROOT=<workspace>/review`
 - 未找到工作区：`REVIEW_ROOT=<input-parent>/<input-stem>-review`

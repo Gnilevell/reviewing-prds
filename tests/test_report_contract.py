@@ -307,7 +307,7 @@ class ReportContractTests(unittest.TestCase):
     def test_report_schema_and_versioned_routing_are_documented(self) -> None:
         required_routing = (
             "NORMALIZATION_SCHEMA=2",
-            "REPORT_SCHEMA=3",
+            "REPORT_SCHEMA=2",
             "REPORT_ROOT=<SOURCE_DIR>/reports-r<REPORT_SCHEMA>",
             "REVIEW_DIR=<REPORT_ROOT>/direct",
             "REVIEW_DIR=<REPORT_ROOT>/progressive",
@@ -374,7 +374,7 @@ class ReportContractTests(unittest.TestCase):
             with self.subTest(findings_log_field=field):
                 self.assertIn(field, findings_log)
 
-        self.assertRegex(self.readme, r"(?m)^\s*[├└]── reports-r3/$")
+        self.assertRegex(self.readme, r"(?m)^\s*[├└]── reports-r2/$")
 
     def test_direct_report_orders_reader_first_sections_and_counts_risks(self) -> None:
         direct = section(
