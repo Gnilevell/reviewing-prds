@@ -120,6 +120,16 @@ def assert_metadata_is_in_appendix(
             testcase.assertIn(field_token, appendix_body)
 
 
+def report_matches_type(
+    report: str,
+    expected_mode: str,
+    expected_h2_headings: tuple[str, ...],
+) -> bool:
+    modes = re.findall(r"(?m)^\| 审核模式 \|\s*([^|]+?)\s*\|$", report)
+    headings = re.findall(r"(?m)^## [^\n]+$", report)
+    return modes == [expected_mode] and headings == list(expected_h2_headings)
+
+
 class ReportContractTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -753,11 +763,17 @@ class ReportContractTests(unittest.TestCase):
         isolation_action = r"(?:不读取|不得读取|忽略该目录|跳过该目录)"
         identity_header = "| 产物 | 原文哈希 | 规范化版本 | 报告版本 |"
         decision_header = "| 结果 | 条件 | 动作 |"
-        direct_reuse_row = "| 复用 | 三项全部匹配 | 读取现有报告 |"
+        direct_reuse_row = (
+            "| 复用 | 三项身份与正常 direct 类型预检全部匹配 | 读取现有报告 |"
+        )
         progressive_reuse_row = (
             "| 复用 | 三项全部匹配 | 读取三份状态并按计划状态分流 |"
         )
         invalid_row = "| 失效 | 任一字段缺失或不匹配 | 停止，不读取 |"
+        direct_conflict_row = (
+            "| 状态冲突 | 三项身份匹配，但审核模式或实际 H2 结构不符 | "
+            "停止，不读取审核内容、不覆盖 |"
+        )
         direct_identity_rows = (
             "| `PRD-review.md` | `manifest.sha256` | "
             "`manifest.normalization_schema` | `REPORT_SCHEMA` |",
@@ -776,6 +792,7 @@ class ReportContractTests(unittest.TestCase):
             mode: str,
             identity_rows: tuple[str, ...],
             reuse_row: str,
+            extra_decision_rows: tuple[str, ...] = (),
         ) -> None:
             required_lines = (
                 identity_header,
@@ -783,6 +800,7 @@ class ReportContractTests(unittest.TestCase):
                 decision_header,
                 reuse_row,
                 invalid_row,
+                *extra_decision_rows,
             )
             for line in required_lines:
                 with self.subTest(mode=mode, table_line=line):
@@ -796,12 +814,15 @@ class ReportContractTests(unittest.TestCase):
             decision_table = section(rules, decision_header)
             self.assertIn(reuse_row, decision_table)
             self.assertIn(invalid_row, decision_table)
+            for row in extra_decision_rows:
+                self.assertIn(row, decision_table)
 
         assert_reuse_tables(
             direct_rules,
             "direct",
             direct_identity_rows,
             direct_reuse_row,
+            (direct_conflict_row,),
         )
         assert_reuse_tables(
             progressive_rules,
@@ -831,6 +852,99 @@ class ReportContractTests(unittest.TestCase):
             isolation_rules,
             rf"(?s)(?:{other_report_versions}.{{0,240}}{isolation_action}|"
             rf"{isolation_action}.{{0,240}}{other_report_versions})",
+        )
+
+    def test_direct_and_stopped_reports_are_mutually_exclusive_on_reuse(self) -> None:
+        direct_rules = section(self.skill, "### 直接报告", "### 逐步审核")
+        unreadable_rules = section(
+            self.skill,
+            "五节不可读停止报告是输入不可审核的终态",
+            "## 3. 选择审核范围与模式",
+        )
+        unreadable_template = section(
+            self.templates,
+            "## 不可读视觉证据的停止模板：`PRD-review.md`",
+        )
+        direct_type_rules = (
+            "审核模式恰为“直接报告”",
+            "实际 H2 标题集合与顺序恰为“决策摘要、优先处理、模块概览、详细问题、"
+            "待确认事项、审核附录”",
+            "不得把五节不可读停止报告作为正常 direct 报告复用",
+        )
+        stopped_type_rules = (
+            "审核模式恰为“停止检查”",
+            "实际 H2 标题集合与顺序恰为“结论、可读性证据、结论边界、重新提交要求、"
+            "审核附录”",
+            "不得把正常 direct 报告作为停止报告复用",
+        )
+        conflict_rule = (
+            "三项身份匹配但审核模式或实际 H2 结构不符时，判为状态冲突：停止，不读取"
+            "审核内容、不覆盖"
+        )
+        for rule in direct_type_rules:
+            with self.subTest(report_type="direct", rule=rule):
+                self.assertIn(rule, direct_rules)
+        for target_name, target in (
+            ("skill", unreadable_rules),
+            ("template", unreadable_template),
+        ):
+            for rule in stopped_type_rules:
+                with self.subTest(target=target_name, report_type="stopped", rule=rule):
+                    self.assertIn(rule, target)
+        for target_name, target in (
+            ("direct", direct_rules),
+            ("stopped skill", unreadable_rules),
+            ("stopped template", unreadable_template),
+        ):
+            with self.subTest(target=target_name, rule=conflict_rule):
+                self.assertIn(conflict_rule, target)
+
+        direct_template = section(
+            self.templates,
+            "## 1. 直接报告：`PRD-review.md`",
+            "## 2. 逐步审核计划：`_review-plan.md`",
+        )
+        direct_report = section(direct_template, "# <PRD 名称>审核报告", "```")
+        stopped_report = section(
+            unreadable_template,
+            "# <PRD 名称>可读性检查",
+            "```",
+        )
+        direct_h2 = (
+            "## 决策摘要",
+            "## 优先处理",
+            "## 模块概览",
+            "## 详细问题",
+            "## 待确认事项",
+            "## 审核附录",
+        )
+        stopped_h2 = (
+            "## 结论",
+            "## 可读性证据",
+            "## 结论边界",
+            "## 重新提交要求",
+            "## 审核附录",
+        )
+
+        self.assertTrue(report_matches_type(direct_report, "直接报告", direct_h2))
+        self.assertTrue(report_matches_type(stopped_report, "停止检查", stopped_h2))
+        self.assertFalse(report_matches_type(direct_report, "停止检查", stopped_h2))
+        self.assertFalse(report_matches_type(stopped_report, "直接报告", direct_h2))
+
+        direct_with_stopped_mode = direct_report.replace(
+            "| 审核模式 | 直接报告 |",
+            "| 审核模式 | 停止检查 |",
+        )
+        stopped_with_direct_heading = stopped_report.replace(
+            "## 结论",
+            "## 决策摘要",
+            1,
+        )
+        self.assertFalse(
+            report_matches_type(direct_with_stopped_mode, "直接报告", direct_h2)
+        )
+        self.assertFalse(
+            report_matches_type(stopped_with_direct_heading, "停止检查", stopped_h2)
         )
 
     def test_unreadable_report_puts_conclusion_before_versioned_appendix(self) -> None:
@@ -923,8 +1037,8 @@ class ReportContractTests(unittest.TestCase):
             "L3/L4 使用 `progressive`",
             "五节不可读停止报告固定写入 `<REPORT_ROOT>/direct/PRD-review.md`",
             "无论用户此前指定哪种互动模式",
-            "审核模式固定写“停止检查”",
-            "按 direct 单文件身份规则复用",
+            "审核模式恰为“停止检查”",
+            "保留 direct 单文件的三项身份校验",
             "不创建 `_review-plan.md` 或 `_findings-log.md`",
             "不进入 progressive 三文件状态机",
             "输入不可审核的终态，不是正常审核模式覆盖",

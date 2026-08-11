@@ -81,7 +81,7 @@ Use $reviewing-prds to review this PRD and return evidence-backed findings.
 
 直接模式和逐步模式共享只读的规范化结果，但报告互不覆盖。输入内容变化后，新的 SHA-256 会创建新的来源目录；报告格式变化后，新的报告版本会创建新的 `reports-r<版本>` 目录。
 
-复用报告时同时校验原文哈希、规范化版本和报告版本。三项全部匹配才读取现有报告或续审；任一字段缺失或不匹配就停止，不读取该产物。旧的 `<source-dir>/direct`、`<source-dir>/progressive` 和其他 `reports-r*` 目录只保留，不参与复用。
+复用报告时先校验原文哈希、规范化版本和报告版本。`direct/PRD-review.md` 还必须通过类型预检：正常报告的审核模式为“直接报告”且使用六节正常报告结构，停止报告的审核模式为“停止检查”且使用五节停止结构。三项身份相同但类型不符时按状态冲突停止，不读取审核内容、不覆盖，也不让两类报告互相复用。任一身份字段缺失或不匹配同样停止。旧的 `<source-dir>/direct`、`<source-dir>/progressive` 和其他 `reports-r*` 目录只保留，不参与复用。
 
 ## 提取器
 
