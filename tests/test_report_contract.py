@@ -137,29 +137,43 @@ class ReportContractTests(unittest.TestCase):
         cls.eval_scenarios = (ROOT / "tests" / "evals" / "scenarios.md").read_text(
             encoding="utf-8"
         )
+        cls.design = (
+            ROOT
+            / "docs"
+            / "superpowers"
+            / "specs"
+            / "2026-08-11-report-readability-design.md"
+        ).read_text(encoding="utf-8")
 
     def test_status_vocabulary_is_consistent_across_resources(self) -> None:
         status_rules = (
             "整体状态使用“健康、需关注、阻断、无法评估”",
-            "模块或跨模块状态使用“健康、需关注、阻断、不适用”",
-            "证据不可读时，受影响模块不写状态，内容结论写“无法评估”",
+            "正常模块或跨模块状态使用“健康、需关注、阻断、不适用”",
+            "证据不可读时，受影响模块使用特殊状态“无法评估”，"
+            "内容结论说明不可评估边界",
         )
         resources = {
+            "skill": self.skill,
             "evaluation rubric": self.rubric,
+            "report templates": self.templates,
+            "writing style": self.writing_style,
             "README": self.readme,
             "eval scenarios": self.eval_scenarios,
+            "design": self.design,
         }
         for resource_name, resource_text in resources.items():
             for rule in status_rules:
                 with self.subTest(resource=resource_name, status_rule=rule):
                     self.assertIn(rule, resource_text)
 
-        self.assertNotIn("| 无法评估 |", self.rubric)
-        self.assertNotIn(
-            "模块状态使用健康、需关注、阻断、不适用；"
-            "只有证据不可读时使用特殊状态“无法评估”",
-            self.eval_scenarios,
-        )
+        self.assertIn("| 无法评估（特殊） |", self.rubric)
+        for resource_name, resource_text in resources.items():
+            for legacy_rule in (
+                "受影响模块不写状态",
+                "不写模块状态",
+            ):
+                with self.subTest(resource=resource_name, legacy_rule=legacy_rule):
+                    self.assertNotIn(legacy_rule, resource_text)
 
     def test_report_schema_and_versioned_routing_are_documented(self) -> None:
         required_routing = (
@@ -289,18 +303,11 @@ class ReportContractTests(unittest.TestCase):
         self.assertIn(f"> 注：{pending_count_rule}", report)
         self.assertIn(pending_count_rule, self.skill)
 
-        status_semantics = (
-            "当前决策只使用“可进入下一阶段、有条件进入、暂不进入、无法评估”；"
-            "整体状态使用“健康、需关注、阻断、无法评估”；"
-            "模块或跨模块状态使用“健康、需关注、阻断、不适用”"
+        decision_semantics = (
+            "当前决策只使用“可进入下一阶段、有条件进入、暂不进入、无法评估”"
         )
-        self.assertIn(status_semantics, self.skill)
-        self.assertIn(status_semantics, self.writing_style)
-        for text in (self.skill, self.writing_style):
-            self.assertNotIn(
-                "“健康、需关注、阻断、不适用”只用于模块或跨模块状态",
-                text,
-            )
+        self.assertIn(decision_semantics, self.skill)
+        self.assertIn(decision_semantics, self.writing_style)
 
         priority_rules = (
             "列出全部阻断项",
