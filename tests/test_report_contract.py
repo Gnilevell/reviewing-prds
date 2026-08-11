@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import unittest
 from pathlib import Path
 
@@ -113,9 +114,10 @@ def assert_metadata_is_in_appendix(
     )
     before_appendix, appendix_body = report.split(appendix_heading, 1)
     for field in expected_fields:
+        field_token = f"| {field} |"
         with testcase.subTest(metadata_field=field):
-            testcase.assertNotIn(field, before_appendix)
-            testcase.assertIn(f"| {field} |", appendix_body)
+            testcase.assertNotIn(field_token, before_appendix)
+            testcase.assertIn(field_token, appendix_body)
 
 
 class ReportContractTests(unittest.TestCase):
@@ -146,9 +148,6 @@ class ReportContractTests(unittest.TestCase):
         for legacy_route in legacy_routing:
             with self.subTest(legacy_route=legacy_route):
                 self.assertNotIn(legacy_route, self.skill)
-        with self.subTest(readme_route="reports-r2"):
-            self.assertIn("reports-r2", self.readme)
-
         progressive_start = "逐步模式初始化 `PRD-review.md`"
         unreadable_start = "## 不可读视觉证据的停止模板：`PRD-review.md`"
         identity_blocks = {
@@ -200,21 +199,7 @@ class ReportContractTests(unittest.TestCase):
             with self.subTest(findings_log_field=field):
                 self.assertIn(field, findings_log)
 
-        routing_complete = (
-            all(route in self.skill for route in required_routing)
-            and all(legacy_route not in self.skill for legacy_route in legacy_routing)
-            and "reports-r2" in self.readme
-        )
-        identity_blocks_complete = all(
-            "| 报告版本 | <REPORT_SCHEMA> |" in identity_block
-            for identity_block in identity_blocks.values()
-        )
-        self.assertTrue(
-            routing_complete
-            and identity_blocks_complete
-            and all(field in findings_log for field in audit_fields),
-            msg="report routing, identity blocks, and audit log contract is incomplete",
-        )
+        self.assertRegex(self.readme, r"(?m)^\s*[├└]── reports-r2/$")
 
     def test_direct_report_orders_reader_first_sections_and_counts_risks(self) -> None:
         direct = section(
@@ -282,9 +267,19 @@ class ReportContractTests(unittest.TestCase):
             progressive_report.index(end_marker),
         )
         summary = section(progressive_report, start_marker, end_marker)
-        for heading in ("决策摘要", "优先处理", "模块概览"):
+        summary_headings = ("## 决策摘要", "## 优先处理", "## 模块概览")
+        heading_matches = []
+        for heading in summary_headings:
+            match = re.search(rf"(?m)^{re.escape(heading)}$", summary)
             with self.subTest(summary_heading=heading):
-                self.assertIn(heading, summary)
+                self.assertIsNotNone(match)
+            if match is not None:
+                heading_matches.append(match)
+        if len(heading_matches) == len(summary_headings):
+            self.assertEqual(
+                [match.start() for match in heading_matches],
+                sorted(match.start() for match in heading_matches),
+            )
         self.assertNotEqual(summary.removeprefix(start_marker).strip(), "")
 
         forbidden_summary_content = (
@@ -322,6 +317,12 @@ class ReportContractTests(unittest.TestCase):
         report = section(progressive_report, "# <PRD 名称>审核报告")
 
         assert_metadata_is_in_appendix(self, report, METADATA_FIELDS)
+        problem_heading = re.search(
+            r"(?m)^#{2,3} (?:整体|详细)问题$",
+            report,
+        )
+        self.assertIsNotNone(problem_heading)
+        self.assertLess(problem_heading.start(), report.index("## 审核附录"))
 
     def test_progressive_initial_finding_uses_readable_contract(self) -> None:
         progressive_report = section(
@@ -353,15 +354,51 @@ class ReportContractTests(unittest.TestCase):
         self.assertIn("<严重度>", title)
         assert_readable_finding(self, finding)
 
+    def test_report_reuse_validates_all_identity_fields_and_ignores_old_dirs(
+        self,
+    ) -> None:
+        direct_rules = section(self.skill, "### 直接报告", "### 逐步审核")
+        progressive_rules = section(
+            self.skill,
+            "### 逐步审核",
+            "## 6. 交付前检查",
+        )
+        direct_reuse_rule = (
+            "复用已有报告前，必须验证报告记录的原文哈希等于 `manifest.sha256`、"
+            "规范化版本等于 `NORMALIZATION_SCHEMA`、报告版本等于 `REPORT_SCHEMA`；"
+            "任一字段缺失或不一致时不得读取或复用。"
+        )
+        progressive_reuse_rule = (
+            "续审或复用前，必须验证 `PRD-review.md`、`_review-plan.md`、"
+            "`_findings-log.md` 三处记录的原文哈希、规范化版本、报告版本分别一致，"
+            "并分别等于 `manifest.sha256`、`NORMALIZATION_SCHEMA`、`REPORT_SCHEMA`；"
+            "任一字段缺失或不一致时不得读取或复用。"
+        )
+        global_reuse_rule = (
+            "不得读取或复用旧的 `<SOURCE_DIR>/direct`、`<SOURCE_DIR>/progressive`，"
+            "其他 `reports-r*` 目录也不得读取或参与复用。"
+        )
+
+        with self.subTest(mode="direct"):
+            self.assertIn(direct_reuse_rule, direct_rules)
+        with self.subTest(mode="progressive"):
+            self.assertIn(progressive_reuse_rule, progressive_rules)
+        self.assertIn(global_reuse_rule, self.skill)
+
     def test_unreadable_report_puts_conclusion_before_versioned_appendix(self) -> None:
         unreadable = section(
             self.templates,
             "## 不可读视觉证据的停止模板：`PRD-review.md`",
         )
 
-        self.assertIn("## 结论", unreadable)
-        self.assertIn("## 审核附录", unreadable)
-        self.assertLess(unreadable.index("## 结论"), unreadable.index("## 审核附录"))
+        expected_order = (
+            "## 结论",
+            "## 可读性证据",
+            "## 结论边界",
+            "## 重新提交要求",
+            "## 审核附录",
+        )
+        assert_ordered(self, unreadable, expected_order)
         report = section(unreadable, "# <PRD 名称>可读性检查")
         assert_metadata_is_in_appendix(
             self,
