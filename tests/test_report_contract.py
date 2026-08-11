@@ -507,18 +507,40 @@ class ReportContractTests(unittest.TestCase):
             "### 逐步审核",
             "## 6. 交付前检查",
         )
-        required_table_lines = (
+        required_checklist_lines = (
+            "| 完成态核对项 | 必须满足 |",
+            "| `_review-plan.md` 适用模块 | 全部为“已完成” |",
+            "| `_review-plan.md` 未完成状态 | 不存在“待确认”或“未开始” |",
+            "| `_review-plan.md` 当前停顿点 | 恰为“全部适用模块审核完成” |",
+            "| `PRD-review.md` 完成结论 | `## 审核完成结论` 恰好一次且位于 "
+            "append marker 前 |",
+            "| 主报告标记 | summary start、summary end、append marker 均唯一且顺序正确 |",
+            "| 审核内容一致性 | summary、Findings Log 与正文全量核对一致 |",
+        )
+        required_decision_lines = (
             "| 计划状态 | 完成态校验 | 动作 |",
-            "| 已完成 | 三份身份一致；报告有“审核完成结论”；summary/append marker "
-            "唯一且顺序正确；Findings Log 全量核对一致 | 只读复用三份产物；"
+            "| 已完成 | 三份身份一致且完成态核对表全部满足 | 只读复用三份产物；"
             "不写文件；不寻找待确认模块 |",
             "| 已完成 | 任一完成态条件缺失或不一致 | 停止；不读取审核内容；"
             "不写文件 |",
         )
-        for line in required_table_lines:
+        for line in (*required_checklist_lines, *required_decision_lines):
             with self.subTest(table_line=line):
                 self.assertIn(line, progressive_rules)
 
+        checklist = section(
+            progressive_rules,
+            "| 完成态核对项 | 必须满足 |",
+            "| 计划状态 | 完成态校验 | 动作 |",
+        )
+        self.assertEqual(
+            [line for line in checklist.splitlines() if line.startswith("|")],
+            [
+                required_checklist_lines[0],
+                "| --- | --- |",
+                *required_checklist_lines[1:],
+            ],
+        )
         completed_table = section(
             progressive_rules,
             "| 计划状态 | 完成态校验 | 动作 |",
@@ -527,10 +549,10 @@ class ReportContractTests(unittest.TestCase):
         self.assertEqual(
             [line for line in completed_table.splitlines() if line.startswith("|")],
             [
-                required_table_lines[0],
+                required_decision_lines[0],
                 "| --- | --- | --- |",
-                required_table_lines[1],
-                required_table_lines[2],
+                required_decision_lines[1],
+                required_decision_lines[2],
             ],
         )
         self.assertEqual(completed_table.count("| 已完成 |"), 2)
@@ -554,9 +576,11 @@ class ReportContractTests(unittest.TestCase):
             "| 优先项 | 全部阻断；高风险按影响范围→依赖阻塞程度→处理紧迫度"
             "补到至少 3 项 | 决策摘要优先处理 |",
             "| M1-M8 模块发现数 | 每个 F-ID 只计一次，按记录中的 M1-M8 模块归组 "
-            "| 模块概览对应 M 行的问题数及对应追加模块正文发现块数 |",
+            "| 模块概览对应 M 行的问题数及对应追加模块正文中跟踪信息模块为该 M# 的"
+            "发现块数 |",
             "| X1-X6 跨模块发现数 | 每个 F-ID 只计一次，按记录中的 X1-X6 维度归组 "
-            "| 模块概览对应 X 行的问题数及初始“整体问题”发现块数 |",
+            "| 模块概览对应 X 行的问题数；初始“整体问题”区 X 发现块数 + 后续各模块"
+            "正文中跟踪信息模块为 X# 的发现块数 |",
             "任一数值、优先项或模块归组不一致时立即停止并报告漂移",
             "不得继续写下一轮",
         )
@@ -570,9 +594,14 @@ class ReportContractTests(unittest.TestCase):
             "## 3. 模块追加",
         )
         split_mapping_rules = (
-            "M1-M8 发现数匹配模块概览对应 M 行的问题数及对应追加模块正文",
-            "X1-X6 发现数匹配模块概览对应 X 行的问题数及初始“整体问题”区",
-            "X1-X6 发现不要求出现在追加模块正文",
+            "M1-M8 发现数匹配模块概览对应 M 行的问题数及对应追加模块正文中 tracking "
+            "模块为该 M# 的发现数",
+            "初始化阶段发现的 X1-X6 写入“整体问题”区",
+            "后续轮次新增的 X1-X6 随发现轮次写入当前模块的“详细问题”",
+            "其“跟踪信息”的模块填写 X#",
+            "X1-X6 总数等于初始“整体问题”区 X 发现数加后续各模块正文 tracking "
+            "模块为 X# 的发现数",
+            "模块概览对应 X 行的问题数匹配该总数",
         )
         for target_name, target in (
             ("progressive rules", progressive_rules),
@@ -599,19 +628,25 @@ class ReportContractTests(unittest.TestCase):
             "# <PRD 名称>审核报告",
             "```",
         )
+        report = report.replace(
+            "模块：<X 编号与跨模块维度>",
+            "模块：X1｜初始跨模块发现",
+        )
+        initial_overall = section(report, "## 整体问题", "### 下一步").encode()
 
-        def replace_summary(text: str, round_name: str) -> str:
+        def replace_summary(text: str, round_name: str, x_count: int) -> str:
             replacement = (
                 f"\n## 决策摘要\n\n{round_name}\n\n"
                 "## 优先处理\n\n无\n\n"
-                "## 模块概览\n\n无\n"
+                f"## 模块概览\n\n| 维度 | 问题数 |\n| --- | --- |\n"
+                f"| X1-X6 | {x_count} |\n"
             )
             start = text.index(start_marker) + len(start_marker)
             end = text.index(end_marker, start)
             return text[:start] + replacement + text[end:]
 
         module_a = "\n## 1. M1｜模块 A\n\nA-BYTE-SENTINEL\n"
-        round_one = replace_summary(report, "round-one")
+        round_one = replace_summary(report, "round-one", 1)
         round_one = round_one.replace(
             append_marker,
             module_a + append_marker,
@@ -622,8 +657,12 @@ class ReportContractTests(unittest.TestCase):
             module_a_start : module_a_start + len(module_a)
         ].encode()
 
-        module_b = "\n## 2. M2｜模块 B\n\nB-BYTE-SENTINEL\n"
-        round_two = replace_summary(round_one, "round-two")
+        module_b = (
+            "\n## 2. M2｜模块 B\n\nB-BYTE-SENTINEL\n\n"
+            "### 详细问题\n\n#### F-002｜高｜第二轮跨模块发现\n\n"
+            "**跟踪信息**\n\n模块：X2｜跨模块一致性\n"
+        )
+        round_two = replace_summary(round_one, "round-two", 2)
         round_two = round_two.replace(
             append_marker,
             module_b + append_marker,
@@ -635,6 +674,20 @@ class ReportContractTests(unittest.TestCase):
             preserved_start : preserved_start + len(module_a)
         ].encode()
         self.assertEqual(preserved_bytes, module_a_bytes)
+        self.assertEqual(
+            section(round_two, "## 整体问题", "### 下一步").encode(),
+            initial_overall,
+        )
+        module_region = round_two[
+            round_two.index(module_a) : round_two.index(append_marker)
+        ]
+        x_tracking_pattern = r"(?m)^模块：X[1-6](?:｜|\s|$)"
+        initial_x_count = len(re.findall(x_tracking_pattern, initial_overall.decode()))
+        later_x_count = len(re.findall(x_tracking_pattern, module_region))
+        self.assertEqual((initial_x_count, later_x_count), (1, 1))
+        self.assertEqual(initial_x_count + later_x_count, 2)
+        updated_summary = section(round_two, start_marker, end_marker)
+        self.assertIn("| X1-X6 | 2 |", updated_summary)
         self.assertLess(round_two.index(module_a), round_two.index(module_b))
         self.assertEqual(round_two.count(start_marker), 1)
         self.assertEqual(round_two.count(end_marker), 1)
@@ -825,9 +878,12 @@ class ReportContractTests(unittest.TestCase):
         self.assertNotIn("| 复杂度 |", appendix)
         self.assertNotIn("| 审核范围 |", appendix)
 
+        self.assertIn("| 审核模式 | 停止检查 |", appendix)
+        self.assertNotIn("| 审核模式 | <直接报告/逐步审核> |", appendix)
+
         mutated_appendix = appendix.replace(
-            "| 审核模式 | <直接报告/逐步审核> |",
-            "| 审核模式 | <直接报告/逐步审核> |\n| 备注 | 任意附加字段 |",
+            "| 审核模式 | 停止检查 |",
+            "| 审核模式 | 停止检查 |\n| 备注 | 任意附加字段 |",
         )
         self.assertEqual(
             two_column_data_fields(mutated_appendix),
@@ -863,9 +919,15 @@ class ReportContractTests(unittest.TestCase):
             "受影响模块使用特殊状态“无法评估”",
             "其余明确不受影响的模块继续审核",
             "只有 DOCX 全部有效审核范围受影响时，才使用五节不可读停止报告",
-            "仅五节不可读停止报告在用户未指定审核模式时默认使用 `direct`",
             "DOCX 局部不可读仍按第 3 节复杂度选择模式：L1/L2 使用 `direct`，"
             "L3/L4 使用 `progressive`",
+            "五节不可读停止报告固定写入 `<REPORT_ROOT>/direct/PRD-review.md`",
+            "无论用户此前指定哪种互动模式",
+            "审核模式固定写“停止检查”",
+            "按 direct 单文件身份规则复用",
+            "不创建 `_review-plan.md` 或 `_findings-log.md`",
+            "不进入 progressive 三文件状态机",
+            "输入不可审核的终态，不是正常审核模式覆盖",
         )
         for target_name, target in (("skill", self.skill), ("template", unreadable)):
             for rule in routing_rules:
@@ -875,6 +937,30 @@ class ReportContractTests(unittest.TestCase):
         rule_six = re.search(r"(?m)^6\..*$", self.skill)
         self.assertIsNotNone(rule_six)
         self.assertNotRegex(rule_six.group(), r"未指定.*direct")
+
+        mode_selection = section(
+            self.skill,
+            "## 3. 选择审核范围与模式",
+            "## 4. 记录证据",
+        )
+        self.assertIn(
+            "跳过本节的正常模式选择，不创建或检查 progressive 三文件状态",
+            mode_selection,
+        )
+
+        public_stop_rules = (
+            "五节不可读停止报告固定写入 `<REPORT_ROOT>/direct/PRD-review.md`",
+            "审核模式写“停止检查”",
+            "不创建 `_review-plan.md` 或 `_findings-log.md`",
+            "输入不可审核的终态",
+        )
+        for resource_name, resource in (
+            ("README", self.readme),
+            ("eval scenarios", self.eval_scenarios),
+        ):
+            for rule in public_stop_rules:
+                with self.subTest(resource=resource_name, public_stop_rule=rule):
+                    self.assertIn(rule, resource)
 
 
 if __name__ == "__main__":
