@@ -130,7 +130,36 @@ class ReportContractTests(unittest.TestCase):
         cls.writing_style = (
             ROOT / "references" / "review-writing-style.md"
         ).read_text(encoding="utf-8")
+        cls.rubric = (
+            ROOT / "references" / "evaluation-rubric.md"
+        ).read_text(encoding="utf-8")
         cls.readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        cls.eval_scenarios = (ROOT / "tests" / "evals" / "scenarios.md").read_text(
+            encoding="utf-8"
+        )
+
+    def test_status_vocabulary_is_consistent_across_resources(self) -> None:
+        status_rules = (
+            "整体状态使用“健康、需关注、阻断、无法评估”",
+            "模块或跨模块状态使用“健康、需关注、阻断、不适用”",
+            "证据不可读时，受影响模块不写状态，内容结论写“无法评估”",
+        )
+        resources = {
+            "evaluation rubric": self.rubric,
+            "README": self.readme,
+            "eval scenarios": self.eval_scenarios,
+        }
+        for resource_name, resource_text in resources.items():
+            for rule in status_rules:
+                with self.subTest(resource=resource_name, status_rule=rule):
+                    self.assertIn(rule, resource_text)
+
+        self.assertNotIn("| 无法评估 |", self.rubric)
+        self.assertNotIn(
+            "模块状态使用健康、需关注、阻断、不适用；"
+            "只有证据不可读时使用特殊状态“无法评估”",
+            self.eval_scenarios,
+        )
 
     def test_report_schema_and_versioned_routing_are_documented(self) -> None:
         required_routing = (
